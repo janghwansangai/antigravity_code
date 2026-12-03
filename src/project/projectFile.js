@@ -88,10 +88,12 @@ async function writeZipToHandle(zip, handle, onProgress) {
 
 /**
  * 프로젝트 파일 저장
- * @param {{ portfolioId, saveAs?: boolean, onProgress?: (percent)=>void }} opts
+ * @param {{ portfolioId, saveAs?: boolean, onProgress?: (percent)=>void, onlyInPlace?: boolean }} opts
  * @returns {Promise<{ name, inPlace } | null>} 사용자가 취소하면 null
  */
-export async function saveProjectFile(state, { portfolioId, saveAs = false, onProgress } = {}) {
+export async function saveProjectFile(state, { portfolioId, saveAs = false, onProgress, onlyInPlace = false } = {}) {
+  // onlyInPlace: 이미 고른 파일에만 조용히 덮어씀(저절로 저장). 고른 파일이 없으면 아무것도 하지 않음
+  if (onlyInPlace && !handles.get(portfolioId)) return null;
   const zip = buildProjectZip(state);
   if (canSaveInPlace()) {
     let handle = !saveAs && handles.get(portfolioId);
