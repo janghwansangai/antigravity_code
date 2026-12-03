@@ -71,6 +71,10 @@ body { background: var(--bg); }
 .hp-phones { justify-items: center; }
 .hp-phone-sm { width: 220px; height: 440px; padding: 10px; border-radius: 34px; }
 .hp-phone-sm .hp-phone-screen { border-radius: 24px; }
+/* 휴대폰 그림 두 개 나란히 (📲 홈 화면에 앱으로 추가하기) */
+.hp-phones:has(.hp-phone + .hp-phone) { grid-template-columns: repeat(2, auto); justify-content: center; }
+.hp-phones:has(.hp-phone + .hp-phone) .hp-phone-sm { width: 180px; height: 360px; }
+@media (max-width: 440px) { .hp-phones:has(.hp-phone + .hp-phone) .hp-phone-sm { width: 150px; height: 300px; padding: 8px; border-radius: 26px; } }
 .hp-two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
 .hp-card { padding: 18px; border-radius: 26px; background: var(--surface); border: 2px solid var(--line); }
 .hp-card h3 { margin: 0 0 12px; font-family: var(--font-cute); font-weight: 400; font-size: 22px; }

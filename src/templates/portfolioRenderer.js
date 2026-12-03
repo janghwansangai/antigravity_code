@@ -456,6 +456,10 @@ export function getPortfolioTemplatesCss() {
 .pf-video .pf-video-poster { display: none; }
 .pf-video.is-still .pf-video-poster { display: block; }
 .pf-video.is-still::after { content: "▶"; position: absolute; left: 50%; top: calc(50% - 14px); transform: translate(-50%, -50%); width: 52px; height: 52px; border-radius: 50%; background: rgba(0, 0, 0, 0.55); color: #FFFFFF; font-size: 22px; line-height: 52px; text-align: center; pointer-events: none; }
+/* 압축을 푼 폴더의 동영상을 휴대폰에서 못 틀 때: 썸네일 + 파일 위치 안내 */
+.pf-video.is-broken video { display: none; }
+.pf-video.is-broken::after { display: none; }
+.pf-fig figcaption .pf-video-help { margin-top: 4px; font-weight: 700; opacity: 1; }
 /* 가로 N장 격자: 모든 칸이 같은 크기(마지막 줄도 같은 크기) */
 .pf-media.layout-grid { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .pf-media.layout-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
