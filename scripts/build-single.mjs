@@ -51,6 +51,14 @@ if (/src="\.?\/?assets\//.test(html) || /href="\.?\/?assets\//.test(html)) {
   throw new Error('인라인하지 못한 파일이 남아 있습니다: ' + html.match(/(src|href)="[^"]*assets\/[^"]*"/g));
 }
 
+// 파일 하나로 여는 버전은 홈 화면 설치(PWA)를 쓰지 않습니다 (옆에 manifest·아이콘 파일이 없음)
+html = html
+  .replace(/\s*<!-- 📲 홈 화면[^>]*-->/, '')
+  .replace(/\s*<link rel="manifest"[^>]*>/, '')
+  .replace(/\s*<link rel="apple-touch-icon"[^>]*>/, '')
+  .replace(/\s*<meta name="(theme-color|apple-mobile-web-app-title|mobile-web-app-capable)"[^>]*>/g, '');
+if (/<link[^>]+rel="(manifest|apple-touch-icon)"/.test(html)) throw new Error('단일 파일 버전에 manifest가 남아 있습니다');
+
 html = html.replace(
   '<head>',
   '<head>\n  <!-- 이 파일은 scripts/build-single.mjs 로 자동 생성됩니다. 직접 고치지 말고 src/ 를 고친 뒤 npm run build:single 을 실행하세요. -->'

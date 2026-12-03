@@ -1,19 +1,21 @@
 /**
- * ZIP 내보내기: 웹페이지 + 사진·동영상·파일 폴더
+ * ZIP 내보내기: 웹페이지 + 동영상·첨부파일 폴더
  *
- *   index.html          두 번 눌러 바로 여는 포트폴리오
- *   style.css           디자인
- *   assets/photos/      사진(작품·활동), 동영상 썸네일
+ *   index.html          ← 이것을 열어요. 디자인·사진은 이 파일 안에 다 들어 있어요.
  *   assets/videos/      동영상 원본
  *   assets/files/       PDF·첨부파일 원본
- *   assets/pages/       PDF 쪽 그림
  *
+ * 휴대폰의 '파일' 앱에서 연 웹페이지는 옆 폴더의 사진·CSS를 못 읽는 경우가 많아서
+ * (안드로이드 content:// 주소, 아이폰 미리보기) 사진·디자인은 index.html 안에 넣습니다.
+ * 동영상·첨부파일은 너무 커서 폴더에 따로 둡니다.
+ *
+ * 갤러리에 올리는 가벼운 ZIP(shareBuild)은 inlineImages:false 로 예전처럼 사진도 폴더에 둡니다.
  * 다시 편집하려면 ZIP이 아니라 '프로젝트 파일(.portfolio)'을 저장해 두세요.
  */
 import JSZip from 'jszip';
 import { BIG_FILE_NOTE, BIG_VIDEO_NOTE, getPortfolioTemplatesCss } from '../templates/portfolioRenderer.js';
 import { buildStandaloneHtml, portfolioFileBaseName } from './htmlExporter.js';
-import { dataUrlToBlob, triggerBlobDownload } from '../utils/files.js';
+import { blobToDataUrl, dataUrlToBlob, triggerBlobDownload } from '../utils/files.js';
 import { walkMedia } from '../media/model.js';
 
 const EXT_BY_MIME = {
@@ -47,29 +49,44 @@ function zipFileName(index, name, mimeType, fallback) {
   return `${String(index).padStart(3, '0')}_${stem}.${ext.toLowerCase()}`;
 }
 
+/** 사진처럼 웹페이지 안에 넣는 것들 (동영상·첨부파일 원본은 폴더에) */
+const IMAGE_BUCKETS = new Set(['images', 'activityPhotos', 'videos.poster', 'attachments.pages']);
+
 /**
  * ZIP 파일(Blob) 만들기
- * @param {{ onProgress?: (pct:number)=>void, include?: (m, bucket, blob)=>boolean, notes?: { video?: string, file?: string } }} opts
+ * @param {{ onProgress?: (pct:number)=>void, include?: (m, bucket, blob)=>boolean, notes?: { video?: string, file?: string }, inlineImages?: boolean }} opts
  *   include: false를 돌려준 동영상·첨부파일은 넣지 않음(동영상은 썸네일, 파일은 안내만) — 갤러리 공유용 가벼운 ZIP
+ *   inlineImages: true면 디자인(CSS)·사진을 index.html 안에 넣음(휴대폰에서도 열리게)
  */
-export async function buildPortfolioZip(state, { onProgress, include = null, notes = {} } = {}) {
+export async function buildPortfolioZip(state, { onProgress, include = null, notes = {}, inlineImages = false } = {}) {
   const zip = new JSZip();
   const assetMap = {};
-  let n = 0;
+  const items = [];
+  walkMedia(state, (m, w, bucket) => items.push({ m, bucket }));
 
-  walkMedia(state, (m, w, bucket) => {
+  let n = 0;
+  for (const { m, bucket } of items) {
     const blob = m.blob || (m.dataUrl ? dataUrlToBlob(m.dataUrl) : null);
-    if (!blob) return;
-    if (include && !include(m, bucket, blob)) return;
+    if (!blob) continue;
+    if (include && !include(m, bucket, blob)) continue;
+    if (inlineImages && IMAGE_BUCKETS.has(bucket)) {
+      assetMap[m.id] = m.dataUrl || (await blobToDataUrl(blob));
+      continue;
+    }
     const folder = FOLDER_BY_BUCKET[bucket] || 'files';
     const name = zipFileName(++n, m.name || '', blob.type || m.mimeType || '', folder.replace(/s$/, ''));
     const path = `assets/${folder}/${name}`;
     zip.file(path, blob, { compression: 'STORE' });
     assetMap[m.id] = path;
-  });
+  }
 
-  zip.file('style.css', getPortfolioTemplatesCss());
-  let html = buildStandaloneHtml(state, { assetMap, cssHref: 'style.css' });
+  let html;
+  if (inlineImages) {
+    html = buildStandaloneHtml(state, { assetMap });
+  } else {
+    zip.file('style.css', getPortfolioTemplatesCss());
+    html = buildStandaloneHtml(state, { assetMap, cssHref: 'style.css' });
+  }
   if (notes.video) html = html.split(BIG_VIDEO_NOTE).join(notes.video);
   if (notes.file) html = html.split(BIG_FILE_NOTE).join(notes.file);
   zip.file('index.html', html);
@@ -78,7 +95,7 @@ export async function buildPortfolioZip(state, { onProgress, include = null, not
 }
 
 export async function generatePortfolioZip(state, onProgress) {
-  const blob = await buildPortfolioZip(state, { onProgress });
+  const blob = await buildPortfolioZip(state, { onProgress, inlineImages: true });
   const fileName = `${portfolioFileBaseName(state)}.zip`;
   triggerBlobDownload(blob, fileName);
   return fileName;

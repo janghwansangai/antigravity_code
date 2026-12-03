@@ -144,9 +144,15 @@ const CHAPTERS = [
       },
       {
         title: '📱 파일로 저장하기',
-        short: '웹페이지 파일이 가장 좋아요. 어디서나 열려요.',
-        shots: [{ src: '12-file', alt: '파일로 저장하기 카드. 웹페이지, PDF, 휴대폰으로 보내기' }],
-        steps: ['**🌐 웹페이지로 저장** — 사진·동영상까지 파일 하나에 담겨요. (추천)', '**🖨️ PDF로 저장 · 인쇄** — 인쇄 창에서 ‘PDF로 저장’을 골라요.', '**📲 휴대폰으로 보내기** — 아래 ‘휴대폰으로 가져가기’를 보세요.']
+        short: '다른 곳으로 옮길 때는 📦 ZIP이 가장 확실해요!',
+        shots: [{ src: '12-file', alt: '파일로 저장하기 카드. ZIP 파일로 저장(가장 확실해요), 웹페이지 파일 하나로 저장, PDF, 휴대폰으로 옮겨서 열려면' }],
+        steps: [
+          '**📦 ZIP 파일로 저장** — 사진·동영상·첨부파일 원본이 하나도 빠짐없이 담겨요. 열 때는 압축을 풀고 **index.html**을 눌러요.',
+          '**🌐 웹페이지 파일 하나로 저장** — 파일 하나라 열기 쉬워요. 단, **큰 동영상(15MB 넘게)은 사진(썸네일)으로만** 들어가요.',
+          '**🖨️ PDF로 저장 · 인쇄** — 인쇄 창에서 ‘PDF로 저장’을 골라요.',
+          '**📲 휴대폰으로 옮겨서 열려면?** — 눌러 보면 ZIP 푸는 법이 나와요.'
+        ],
+        tip: '지금 포트폴리오에 큰 동영상이 있으면 웹페이지 항목 아래에 ⚠️ 노란 안내가 나와요. 그럴 땐 ZIP으로 저장하세요.'
       },
       {
         title: '💾 다음에 이어서 하기',
@@ -197,7 +203,11 @@ const FAQ = [
   ['집에서 이어서 하고 싶어요.', '학교에서 <b>💾 프로젝트 파일로 저장</b> → USB·드라이브에 담기 → 집에서 <b>📂 프로젝트 파일 열기</b>.'],
   ['사진이 너무 많아서 느려요.', '<b>④ 완성! → ⚙️ 더 보기 → 🗜️ 사진 용량 줄이기</b>를 눌러요.'],
   ['휴대폰으로도 만들 수 있어요?', '네! 아래 <b>✏️ 편집 / 👀 미리보기</b> 버튼으로 바꿔 가며 만들어요. 카메라로 바로 찍을 수도 있어요.'],
-  ['선생님께 어떻게 내요?', '<b>🌈 갤러리에 올리기</b>가 가장 쉬워요. 파일로 낼 때는 <b>🌐 웹페이지</b>나 <b>PDF</b>를 내요.']
+  ['선생님께 어떻게 내요?', '<b>🌈 갤러리에 올리기</b>가 가장 쉬워요. 파일로 낼 때는 <b>🌐 웹페이지 파일</b>이나 <b>PDF</b>를 내요. 동영상까지 보여 주려면 <b>📦 ZIP</b>!'],
+  ['다른 컴퓨터·휴대폰으로 옮길 때 뭐가 제일 확실해요?', '<b>📦 ZIP 파일</b>이에요. 사진·동영상·첨부파일 원본이 하나도 빠짐없이 들어가요. 압축을 풀고 <b>index.html</b>을 열어요. (다시 고치려면 ZIP이 아니라 <b>💾 프로젝트 파일</b>이 필요해요.)'],
+  ['웹페이지 파일에서 동영상이 사진으로 나와요.', '15MB가 넘는 큰 동영상(또는 다 합쳐 50MB가 넘을 때)은 웹페이지 파일 하나에 못 넣어서 <b>사진(썸네일)</b>으로만 들어가요. 동영상까지 담으려면 <b>📦 ZIP</b>으로 저장하거나, <b>⚙️ 더 보기 → 🎬 동영상 용량 줄이기</b>를 먼저 해 보세요.'],
+  ['휴대폰에서 ZIP 파일은 어떻게 열어요?', '<b>‘파일’ 앱</b>(아이폰) 또는 <b>‘내 파일’·‘Files’ 앱</b>(안드로이드)에서 ZIP을 눌러 압축을 풀고, 풀린 폴더의 <b>index.html</b>을 눌러요. 동영상이 안 열리면 <b>assets → videos</b> 폴더의 파일을 직접 눌러요.'],
+  ['휴대폰에 앱처럼 아이콘을 만들 수 있어요?', '네! 위의 <a href="#install">📲 홈 화면에 앱으로 추가하기</a>를 보세요. 안드로이드·컴퓨터는 버튼 한 번, 아이폰은 공유 → 홈 화면에 추가.']
 ];
 
 const md = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
@@ -267,20 +277,38 @@ function phoneHtml() {
         <h3>🌈 올린 뒤에 나오는 QR</h3>
         <button type="button" class="hp-zoom" data-zoom="${img('11-share-done')}" aria-label="크게 보기: 올리기 끝 화면"><img src="${img('11-share-done')}" alt="갤러리에 올렸어요 화면. 휴대폰으로 보기 QR" loading="lazy" /></button>
         <ol class="hp-steps hp-easy"><li><span class="hp-n">1</span><span>이 <b>QR</b>을 휴대폰 카메라로 찍어요.</span></li></ol>
-        <p class="hp-tip hp-easy">💡 지난번에 올린 작품 QR은 <b>📱 파일로 저장하기 → 📲 휴대폰으로 보내기</b>에서 언제든 다시 볼 수 있어요.</p>
+        <p class="hp-tip hp-easy">💡 지난번에 올린 작품 QR은 <b>🌈 우리 반 갤러리에 올리기</b> 카드를 열면 언제든 다시 볼 수 있어요.</p>
       </article>
       <article class="hp-card">
-        <h3>QR이 안 될 때는?</h3>
+        <h3>📦 ZIP 파일로 옮기기</h3>
         <ul class="hp-ways">
-          <li><span aria-hidden="true">🌐</span><div><b>웹페이지로 저장</b>한 파일을</div></li>
-          <li><span aria-hidden="true">💬</span><div><b>카카오톡 ‘나와의 채팅’</b>으로 보내거나</div></li>
-          <li><span aria-hidden="true">📁</span><div><b>구글 드라이브 · 클래스룸</b>에 올리거나</div></li>
-          <li><span aria-hidden="true">✉️</span><div><b>이메일</b>로 나에게 보내요.</div></li>
-          <li><span aria-hidden="true">📱</span><div>휴대폰에서 그 파일을 눌러 열어요.</div></li>
+          <li><span aria-hidden="true">📦</span><div><b>📱 파일로 저장하기 → ZIP 파일로 저장</b></div></li>
+          <li><span aria-hidden="true">💬</span><div><b>카카오톡 ‘나와의 채팅’</b> · <b>구글 드라이브·클래스룸</b> · <b>이메일</b>로 휴대폰에 보내요.</div></li>
+          <li><span aria-hidden="true">🗂️</span><div>휴대폰 <b>‘파일’ 앱</b>에서 ZIP을 눌러 <b>압축 풀기</b> (아이폰은 누르면 저절로 풀려요)</div></li>
+          <li><span aria-hidden="true">📄</span><div>풀린 폴더의 <b>index.html</b>을 눌러요. <b>assets</b> 폴더는 지우지 마세요.</div></li>
         </ul>
-        <button type="button" class="hp-zoom" data-zoom="${img('13-phone-modal')}" aria-label="크게 보기: 휴대폰으로 보내기 창"><img src="${img('13-phone-modal')}" alt="휴대폰으로 보내기 창" loading="lazy" /></button>
+        <button type="button" class="hp-zoom" data-zoom="${img('13-phone-guide')}" aria-label="크게 보기: 휴대폰으로 옮겨서 열려면"><img src="${img('13-phone-guide')}" alt="휴대폰으로 옮겨서 열려면 안내. 4단계 그림과 index.html을 누르라는 폴더 그림" loading="lazy" /></button>
+        <p class="hp-tip hp-easy">💡 휴대폰에서 동영상이 안 열리면 <b>assets → videos</b> 폴더의 동영상을 직접 눌러요. 압축 풀기가 어려우면 <b>🌐 웹페이지 파일 하나로 저장</b>해서 보내도 돼요.</p>
       </article>
     </div>
+
+    <article class="hp-scene" id="install">
+      <div class="hp-shots hp-phones">
+        <div class="hp-phone hp-phone-sm"><div class="hp-phone-screen"><img src="${img('23-install-banner')}" alt="휴대폰 위쪽의 홈 화면에 앱으로 추가할까요 띠와 추가하기 버튼" loading="lazy" /></div></div>
+        <div class="hp-phone hp-phone-sm"><div class="hp-phone-screen"><img src="${img('24-install-ios')}" alt="아이폰 홈 화면에 추가하기 안내 창. 공유 버튼, 홈 화면에 추가, 추가" loading="lazy" /></div></div>
+      </div>
+      <div class="hp-text">
+        <h3>📲 홈 화면에 앱으로 추가하기</h3>
+        <p class="hp-short"><span class="hp-short-tag">한 줄로</span>한 번 추가하면 🌱 아이콘만 누르면 바로 열려요.</p>
+        ${stepsHtml([
+          '**안드로이드·컴퓨터(크롬·엣지·웨일)** — 위쪽 띠의 **추가하기** 또는 **④ 완성! → ⚙️ 더 보기 → 📲 앱처럼 설치하기**를 누르고 **설치**!',
+          '**아이폰·아이패드** — 사파리 아래쪽 **공유 버튼(□↑)** → **‘홈 화면에 추가’** → **추가**',
+          '홈 화면(바탕화면)에 생긴 **🌱 내 포트폴리오** 아이콘을 눌러요.'
+        ])}
+        <p class="hp-tip hp-easy">⚠️ <b>아이폰·아이패드</b>는 홈 화면 앱과 사파리가 저장 공간을 따로 써요. 사파리에서 만들던 것은 💾 프로젝트 파일로 저장 → 홈 화면 앱에서 📂 프로젝트 파일 열기로 옮겨요. (안드로이드·컴퓨터는 그대로 이어져요.)</p>
+        <p class="hp-tip hp-easy">⚠️ <b>카카오톡 안에서</b> 열면 저장 공간이 카카오톡 안에 따로 생겨요. 위쪽 노란 띠의 <b>방법 보기 → 크롬·사파리로 열기</b>를 눌러요.</p>
+      </div>
+    </article>
 
     <article class="hp-scene">
       <div class="hp-shots hp-phones">

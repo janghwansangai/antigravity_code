@@ -72,28 +72,36 @@ export const SINGLE_FILE_ITEM_LIMIT = 15 * 1024 * 1024;
 const SINGLE_FILE_TOTAL_LIMIT = 50 * 1024 * 1024;
 
 /**
- * 사진·PDF·동영상을 페이지 안에 넣을 data URL 주소표를 만듭니다.
- * 너무 큰 동영상·첨부파일은 빼고, 뺀 것의 이름을 돌려줍니다.
+ * 웹페이지 파일 하나에 무엇을 넣을지 정합니다(데이터는 읽지 않음).
+ * 작은 것(사진·썸네일·쪽 그림)부터 넣고, 큰 동영상·첨부파일은 남은 용량 안에서만.
+ * → { keep: 넣을 항목 목록, skipped: [{ name, bucket }] }
  */
-async function buildInlineAssetMap(state, { itemLimit = SINGLE_FILE_ITEM_LIMIT, totalLimit = SINGLE_FILE_TOTAL_LIMIT } = {}) {
-  const assetMap = {};
-  const skipped = [];
+export function planSingleFile(state, { itemLimit = SINGLE_FILE_ITEM_LIMIT, totalLimit = SINGLE_FILE_TOTAL_LIMIT } = {}) {
   const items = [];
   walkMedia(state, (m, w, bucket) => items.push({ m, bucket }));
-  // 작은 것(사진·썸네일·쪽 그림)부터 넣고, 큰 동영상·파일은 남은 용량 안에서만
   items.sort((a, b) => mediaBytes(a.m) - mediaBytes(b.m));
+  const keep = [];
+  const skipped = [];
   let total = 0;
   for (const { m, bucket } of items) {
     const size = mediaBytes(m);
     const big = bucket === 'videos' || bucket === 'attachments';
     if (big && (size > itemLimit || total + size > totalLimit)) {
-      skipped.push(m.name || '파일');
+      skipped.push({ name: m.name || (bucket === 'videos' ? '동영상' : '파일'), bucket });
       continue;
     }
-    assetMap[m.id] = m.blob ? await blobToDataUrl(m.blob) : m.dataUrl || '';
+    keep.push(m);
     total += size;
   }
-  return { assetMap, skipped };
+  return { keep, skipped };
+}
+
+/** 사진·PDF·동영상을 페이지 안에 넣을 data URL 주소표 (너무 큰 동영상·첨부파일은 빼고 이름을 돌려줌) */
+async function buildInlineAssetMap(state, limits) {
+  const { keep, skipped } = planSingleFile(state, limits);
+  const assetMap = {};
+  for (const m of keep) assetMap[m.id] = m.blob ? await blobToDataUrl(m.blob) : m.dataUrl || '';
+  return { assetMap, skipped: skipped.map((x) => x.name) };
 }
 
 /** 사진·PDF·동영상을 품은 웹페이지 한 장(문자열) → { html, skipped } (갤러리의 📖 보기에서도 씀) */

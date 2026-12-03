@@ -90,8 +90,8 @@ export function isGalleryConnected() {
   return Boolean(currentGallery());
 }
 
-/** ‘🌈 우리 반 갤러리에 올리기’ 카드 안쪽 */
-export function galleryGoalHtml() {
+/** ‘🌈 우리 반 갤러리에 올리기’ 카드 안쪽 (portfolioId: 지난번에 올린 작품 QR을 보여 줄 때) */
+export function galleryGoalHtml(portfolioId = '') {
   const g = currentGallery();
   if (!g || changing) {
     return `
@@ -121,7 +121,19 @@ export function galleryGoalHtml() {
     </div>
     <button type="button" class="btn btn-primary btn-lg btn-block btn-big" data-action="share-gallery">🚀 갤러리에 올리기</button>
     <a class="btn btn-block btn-big-sub" href="${esc(g.link)}" target="_blank" rel="noopener">👀 갤러리 구경하기 ↗</a>
+    ${myQrHtml(portfolioId)}
     <p class="goal-note">💡 올리고 나면 <b>휴대폰으로 볼 수 있는 QR</b>도 나와요. 다시 올리면 전에 올린 것이 새것으로 바뀌어요.</p>`;
+}
+
+/** 지난번에 올린 내 작품을 휴대폰으로 바로 여는 QR */
+function myQrHtml(portfolioId) {
+  const mine = portfolioId ? myGalleryWork(portfolioId) : null;
+  if (!mine) return '';
+  return `
+    <div class="phone-qr gallery-my-qr" id="gallery-my-qr">
+      <div class="phone-qr-img">${qrSvg(mine.link)}</div>
+      <div><b>📱 지난번에 올린 ‘${esc(mine.title)}’ 휴대폰으로 보기</b><small>휴대폰 카메라로 찍으면 바로 열려요. 그 뒤에 고친 것은 다시 올려야 보여요.</small></div>
+    </div>`;
 }
 
 /** 화면을 그린 뒤: 갤러리 제목을 최신으로 */

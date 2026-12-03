@@ -18,6 +18,7 @@ export function attachPortfolioInteractions(root) {
     document.addEventListener('keydown', onKey);
   }
   apply();
+  watchVideos();
 
   function pf() {
     return root.querySelector('.pf');
@@ -67,6 +68,36 @@ export function attachPortfolioInteractions(root) {
     st.slide = ((st.slide % list.length) + list.length) % list.length;
     list[st.slide].classList.add('is-current');
     if (count) count.textContent = st.slide + 1 + ' / ' + list.length;
+  }
+
+  // 압축을 푼 폴더의 동영상(assets/videos/…)은 휴대폰 '파일' 앱에서 연 페이지에서
+  // 못 트는 경우가 있어요. 그때는 썸네일을 보여 주고 파일 위치를 알려 줍니다.
+  function watchVideos() {
+    Array.prototype.forEach.call(root.querySelectorAll('video[src]'), function (v) {
+      var src = v.getAttribute('src') || '';
+      if (v.__pfWatch || /^(blob|data|https?):/i.test(src)) return;
+      v.__pfWatch = true;
+      if (v.error || v.networkState === 3) videoBroken(v);
+      else v.addEventListener('error', function () { videoBroken(v); });
+    });
+  }
+
+  function videoBroken(v) {
+    var fig = v.closest('.pf-video');
+    if (!fig || fig.classList.contains('is-broken')) return;
+    fig.classList.add('is-still', 'is-broken');
+    var src = v.getAttribute('src') || '';
+    var name = src.split('/').pop();
+    var folder = src.split('/').slice(0, -1).join(' → ');
+    var note = document.createElement('small');
+    note.className = 'pf-video-help';
+    note.textContent = '📂 여기서는 동영상이 바로 안 열려요. 압축을 푼 폴더에서 ' + (folder ? '‘' + folder + '’ 폴더의 ' : '') + '‘' + name + '’ 파일을 눌러 보세요.';
+    var cap = fig.querySelector('figcaption');
+    if (!cap) {
+      cap = document.createElement('figcaption');
+      fig.appendChild(cap);
+    }
+    cap.appendChild(note);
   }
 
   function onClick(e) {

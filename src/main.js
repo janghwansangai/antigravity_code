@@ -25,7 +25,7 @@ import {
   renderPrintDocumentHtml
 } from './templates/portfolioRenderer.js';
 import { attachPortfolioInteractions } from './templates/portfolioRuntime.js';
-import { buildSingleHtmlString, exportSingleHtmlFile, portfolioFileBaseName } from './export/htmlExporter.js';
+import { exportSingleHtmlFile, planSingleFile } from './export/htmlExporter.js';
 import { generatePortfolioZip } from './export/zipExporter.js';
 import { triggerPdfPrint } from './export/pdfExporter.js';
 import { PHOTO_SIZES, dataUrlToBlob, formatBytes, getImageSize, isImageFile, rotateImage, shrinkImage, uid } from './utils/files.js';
@@ -39,12 +39,11 @@ import {
   galleryGoalHtml,
   hydrateGallerySection,
   isGalleryConnected,
-  myGalleryWork,
   openShareModal,
-  qrSvg,
   setChangingGallery
 } from './share/galleryShare.js';
-import { backupModalHtml, finishStepHtml, phoneModalHtml, whenText } from './finish/finish.js';
+import { backupModalHtml, finishStepHtml, whenText } from './finish/finish.js';
+import { bannerHtml, bannerKind, hideBanner, initPwa, installGuideHtml, installState, iosStandaloneFirstRunNote, promptInstall } from './pwa/install.js';
 import { backupStore } from './state/backup.js';
 import { VIDEO_SIZES, DEFAULT_VIDEO_SIDE, canCompressVideo, compressVideo, renameForType } from './utils/videoCompress.js';
 import { mediaMime, totalMediaBytes, walkMedia } from './media/model.js';
@@ -186,6 +185,7 @@ function renderShell() {
       ⚠️ 다른 창(탭)에서도 이 포트폴리오를 고치고 있어요. 내용이 섞이지 않도록 한 창에서만 작업해 주세요.
       <button type="button" class="btn btn-sm btn-ghost" data-action="hide-conflict">알겠어요</button>
     </div>
+    <div class="install-banner" id="install-banner" role="region" aria-label="앱으로 설치" hidden></div>
 
     <div class="workspace">
       <section class="editor" aria-label="편집">
@@ -214,7 +214,7 @@ function renderShell() {
     <div class="modal" id="switcher" hidden></div>
     <div class="modal" id="share-modal" hidden></div>
     <div class="modal" id="backup-modal" hidden></div>
-    <div class="modal" id="phone-modal" hidden></div>
+    <div class="modal" id="install-modal" hidden></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   `;
 }
@@ -613,7 +613,7 @@ function finishHtml() {
   const pid = store.getPortfolioId();
   return finishStepHtml({
     open: ui.finishOpen,
-    gallery: { connected: isGalleryConnected(), html: galleryGoalHtml },
+    gallery: { connected: isGalleryConnected(), html: () => galleryGoalHtml(pid) },
     save: {
       fileName: savedFileName(pid),
       canSaveInPlace: canSaveInPlace(),
@@ -622,8 +622,19 @@ function finishHtml() {
       fileAutoError: fileAuto.pid === pid ? fileAuto.error : ''
     },
     backup: { available: backupStore.available(), count: backupCount, lastAt: backupStore.lastBackupAt(pid) },
-    storage: { canCompressVideo: canCompressVideo() }
+    storage: { canCompressVideo: canCompressVideo() },
+    file: singleFileBig(store.getState()),
+    install: installState()
   });
+}
+
+/** 웹페이지 파일 하나에는 다 못 넣는 큰 동영상·첨부파일 이름 (📱 파일로 저장하기 안내용) */
+function singleFileBig(state) {
+  const { skipped } = planSingleFile(state);
+  return {
+    bigVideos: skipped.filter((x) => x.bucket === 'videos').map((x) => x.name),
+    bigFiles: skipped.filter((x) => x.bucket === 'attachments').map((x) => x.name)
+  };
 }
 
 /** ④ 완성!의 카드 하나를 펼칩니다(다른 카드는 접힘). */
@@ -714,64 +725,47 @@ async function restoreFromBackup(snapId, revive) {
   }
 }
 
-/* ---------- 📲 휴대폰으로 보내기 ---------- */
-let phoneFile = null; // 미리 만들어 둔 보낼 파일(공유 창은 누른 순간에 열어야 해서 두 번 누름)
-
-function canShareFiles() {
-  try {
-    return (
-      typeof navigator.share === 'function' &&
-      typeof navigator.canShare === 'function' &&
-      navigator.canShare({ files: [new File(['x'], 'a.html', { type: 'text/html' })] })
-    );
-  } catch {
-    return false;
-  }
+/* ---------- 📲 앱처럼 설치하기 ---------- */
+function renderInstallBanner() {
+  const el = $('#install-banner');
+  if (!el) return;
+  const kind = bannerKind();
+  el.hidden = !kind;
+  el.className = `install-banner${kind === 'inapp' ? ' is-warn' : ''}`;
+  el.innerHTML = kind ? bannerHtml(kind) : '';
 }
 
-function openPhone() {
-  phoneFile = null;
-  const modal = $('#phone-modal');
-  modal.innerHTML = phoneModalHtml({
-    gallery: { connected: isGalleryConnected(), myWork: myGalleryWork(store.getPortfolioId()), qr: qrSvg },
-    canShareFiles: canShareFiles()
-  });
-  modal.hidden = false;
-  modal.querySelector('[data-action="close-phone"]')?.focus();
+function onPwaChange(why) {
+  renderInstallBanner();
+  if (ui.step === 'finish') renderEditor();
+  if (why === 'installed') toast('🎉 설치했어요! 홈 화면(바탕화면)의 🌱 아이콘을 누르면 바로 열려요.', { duration: 6000 });
 }
 
-function closePhone() {
-  const m = $('#phone-modal');
-  m.hidden = true;
-  m.innerHTML = '';
-  phoneFile = null;
-}
-
-async function phoneShareFile(button) {
-  if (!phoneFile) {
-    button.disabled = true;
-    button.textContent = '파일 만드는 중…';
-    try {
-      await store.flush();
-      const state = store.getState();
-      const { html } = await buildSingleHtmlString(state);
-      phoneFile = new File([html], `${portfolioFileBaseName(state)}.html`, { type: 'text/html' });
-      button.textContent = '📤 보내기 (앱 고르기)';
-      button.classList.add('btn-primary');
-    } catch (err) {
-      console.error(err);
-      button.textContent = '📤 보낼 파일 만들기';
-      toast('파일을 만들지 못했어요. 다시 눌러 주세요.');
-    } finally {
-      button.disabled = false;
-    }
+async function installApp() {
+  const result = await promptInstall();
+  if (result === 'guide') {
+    openInstallGuide();
     return;
   }
-  try {
-    await navigator.share({ files: [phoneFile], title: phoneFile.name });
-  } catch (err) {
-    if (err?.name !== 'AbortError') toast('보내기 창을 열지 못했어요. ‘웹페이지로 저장’으로 파일을 옮겨 주세요.', { duration: 5000 });
+  hideBanner();
+  renderInstallBanner();
+  if (result === 'accepted') {
+    toast('🎉 설치했어요! 홈 화면(바탕화면)의 🌱 아이콘을 누르면 바로 열려요.', { duration: 6000 });
+    if (ui.step === 'finish') renderEditor();
   }
+}
+
+function openInstallGuide() {
+  const modal = $('#install-modal');
+  modal.innerHTML = installGuideHtml();
+  modal.hidden = false;
+  modal.querySelector('[data-action="close-install"]')?.focus();
+}
+
+function closeInstall() {
+  const m = $('#install-modal');
+  m.hidden = true;
+  m.innerHTML = '';
 }
 
 function designStepHtml(state) {
@@ -875,8 +869,11 @@ function closeShare() {
     return;
   }
   const m = $('#share-modal');
+  const uploaded = Boolean(m.querySelector('.share-qr'));
   m.hidden = true;
   m.innerHTML = '';
+  // 방금 올렸다면 🌈 갤러리 카드에 ‘지난번에 올린 작품 QR’이 바로 보이게 다시 그림
+  if (uploaded && ui.step === 'finish') renderEditor();
 }
 
 async function afterPortfolioChanged(message) {
@@ -1511,8 +1508,8 @@ async function onClick(e) {
     closeBackups();
     return;
   }
-  if (e.target === $('#phone-modal')) {
-    closePhone();
+  if (e.target === $('#install-modal')) {
+    closeInstall();
     return;
   }
   const el = e.target.closest('[data-action]');
@@ -1531,23 +1528,19 @@ async function onClick(e) {
     case 'toggle-goal':
       openGoal(ui.finishOpen === el.dataset.goal ? null : el.dataset.goal, { scroll: ui.finishOpen !== el.dataset.goal });
       break;
-    case 'open-phone':
-      openPhone();
-      break;
-    case 'close-phone':
-      closePhone();
-      break;
-    case 'phone-share-gallery':
-      closePhone();
-      await shareToGallery();
-      break;
-    case 'phone-connect-gallery':
-      closePhone();
+    case 'goto-gallery-goal':
       openGoal('gallery');
       requestAnimationFrame(() => $('#gallery-address')?.focus({ preventScroll: true }));
       break;
-    case 'phone-share-file':
-      await phoneShareFile(el);
+    case 'install-app':
+      await installApp();
+      break;
+    case 'install-banner-close':
+      hideBanner();
+      renderInstallBanner();
+      break;
+    case 'close-install':
+      closeInstall();
       break;
     case 'open-backups':
       await openBackups();
@@ -1661,7 +1654,7 @@ async function onClick(e) {
         const { fileName, skipped } = await exportSingleHtmlFile(store.getState());
         toast(
           skipped.length
-            ? `🎉 ‘${fileName}’ 파일을 저장했어요. 용량이 큰 ${skipped.join(', ')}은(는) 썸네일·안내만 넣었어요(ZIP으로 저장하면 원본이 들어가요).`
+            ? `🎉 ‘${fileName}’ 파일을 저장했어요. 용량이 큰 ${skipped.join(', ')}은(는) 사진(썸네일)·이름만 넣었어요. 원본까지 담으려면 📦 ZIP으로 저장하세요.`
             : `🎉 ‘${fileName}’ 파일을 저장했어요.`,
           { duration: skipped.length ? 9000 : 3000 }
         );
@@ -1670,7 +1663,7 @@ async function onClick(e) {
     case 'export-zip':
       await runExport(el, '압축하는 중…', async () => {
         const name = await generatePortfolioZip(store.getState(), (pct) => toast(`압축하는 중… ${Math.round(pct)}%`, { sticky: true }));
-        toast(`🎉 ‘${name}’ 파일을 저장했어요.`);
+        toast(`🎉 ‘${name}’ 파일을 저장했어요. 열 때는 압축을 풀고 📄 index.html을 눌러요.`, { duration: 6000 });
       });
       break;
     case 'export-pdf': {
@@ -1868,7 +1861,7 @@ function onKeyDown(e) {
   if (e.key === 'Escape' && !$('#switcher').hidden) closeSwitcher();
   if (e.key === 'Escape' && !$('#share-modal').hidden) closeShare();
   if (e.key === 'Escape' && !$('#backup-modal').hidden) closeBackups();
-  if (e.key === 'Escape' && !$('#phone-modal').hidden) closePhone();
+  if (e.key === 'Escape' && !$('#install-modal').hidden) closeInstall();
   if (e.key === 'Enter' && e.target.id === 'gallery-address') {
     e.preventDefault();
     $('[data-action="gallery-connect"]')?.click();
@@ -1932,6 +1925,10 @@ async function bootstrap() {
   renderEditor();
   renderPreview();
   backfillPhotoSizes();
+  initPwa(onPwaChange);
+  renderInstallBanner();
+  const iosNote = iosStandaloneFirstRunNote();
+  if (iosNote) toast(iosNote, { duration: 12000 });
 }
 
 bootstrap();

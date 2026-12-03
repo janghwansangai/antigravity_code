@@ -2,20 +2,23 @@
  * ④ 완성! — “이제 무엇을 할까요?” 하고 싶은 일 세 가지만 크게 보여 줍니다.
  *
  *   🌈 우리 반 갤러리에 올리기   선생님·친구들이 봐요
- *   📱 파일로 저장하기           내 컴퓨터·휴대폰에 갖고 가요 (웹페이지 · PDF · 휴대폰으로 보내기)
+ *   📱 파일로 저장하기           내 컴퓨터·휴대폰에 갖고 가요 (ZIP · 웹페이지 · PDF · 휴대폰에서 여는 법)
  *   💾 다음에 이어서 하기         자동 저장 · 자동 백업(되돌리기) · 프로젝트 파일
  *
- * 카드를 누르면 그 카드만 펼쳐집니다(한 번에 하나). 자주 쓰지 않는 것(압축 파일, 용량 줄이기,
+ * 카드를 누르면 그 카드만 펼쳐집니다(한 번에 하나). 자주 쓰지 않는 것(앱 설치, 용량 줄이기,
  * 예시, 비우기, 오류 신고)은 맨 아래 ‘⚙️ 더 보기’ 안에 넣었습니다.
+ * 같은 일을 하는 버튼은 한 곳에만 둡니다.
  * 버튼의 data-action 이름은 예전과 같아서 기능은 그대로입니다.
  */
 import { escapeHtml as esc } from '../templates/portfolioRenderer.js';
 import { BACKUP_REASONS } from '../state/backup.js';
 
-export function exportItemHtml(action, icon, title, desc, primary = false, extra = '') {
-  return `<button type="button" class="export-item${primary ? ' is-primary' : ''}" data-action="${action}"${extra}>
+/** primary: true(분홍 강조) 또는 'big'(크게 강조) · after: 설명 아래 덧붙일 HTML */
+export function exportItemHtml(action, icon, title, desc, primary = false, extra = '', after = '') {
+  const cls = primary === 'big' ? ' is-primary is-big' : primary ? ' is-primary' : '';
+  return `<button type="button" class="export-item${cls}" data-action="${action}"${extra}>
       <span class="export-icon" aria-hidden="true">${icon}</span>
-      <span class="export-text"><b>${title}</b><small>${desc}</small></span>
+      <span class="export-text"><b>${title}</b><small>${desc}</small>${after}</span>
     </button>`;
 }
 
@@ -54,23 +57,56 @@ function goalHtml(id, open, icon, title, desc, badge, body) {
  *   save: { fileName: string, canSaveInPlace: boolean, projectExt: string, fileAutoAt: number, fileAutoError: string },
  *   backup: { available: boolean, count: number, lastAt: number },
  *   storage: { canCompressVideo: boolean },
- *   canShareFiles: boolean
+ *   file: { bigVideos: string[], bigFiles: string[] },   웹페이지 파일 하나에 다 못 넣는 큰 동영상·첨부파일 이름
+ *   install: { show: boolean, done: boolean }             📲 앱처럼 설치하기 버튼
  * }} o
  */
 export function finishStepHtml(o) {
   const { open, gallery, save, backup, storage } = o;
+  const file = o.file || { bigVideos: [], bigFiles: [] };
+  const install = o.install || { show: false, done: false };
 
   const galleryBody = () => `
     ${gallery.html()}
   `;
 
+  const listNames = (names) => {
+    const shown = names.slice(0, 3).map((n) => `‘${esc(n)}’`).join(', ');
+    return names.length > 3 ? `${shown} 등 ${names.length}개` : shown;
+  };
+  const bigWarn =
+    file.bigVideos.length || file.bigFiles.length
+      ? `<span class="export-warn" id="html-big-warn">⚠️ 지금 ${[
+          file.bigVideos.length ? `동영상 ${listNames(file.bigVideos)}` : '',
+          file.bigFiles.length ? `첨부파일 ${listNames(file.bigFiles)}` : ''
+        ]
+          .filter(Boolean)
+          .join(', ')}은(는) 용량이 커서 웹페이지 파일에는 ${file.bigVideos.length ? '<b>사진(썸네일)으로만</b>' : '<b>이름만</b>'} 들어가요. 원본까지 담으려면 <b>📦 ZIP</b>으로 저장하세요.</span>`
+      : '';
   const fileBody = () => `
     <div class="export-list">
-      ${exportItemHtml('export-html', '🌐', '웹페이지로 저장 <em class="tag">추천</em>', '휴대폰·컴퓨터 어디서나 열려요. 사진·동영상까지 파일 하나에 쏙!', true)}
-      ${exportItemHtml('export-pdf', '🖨️', 'PDF로 저장 · 인쇄', '종이처럼 A4로 정리돼요. 인쇄 창에서 ‘PDF로 저장’을 고르세요.')}
-      ${exportItemHtml('open-phone', '📲', '휴대폰으로 보내기', 'QR을 찍거나 카카오톡 등으로 내 휴대폰에 옮기는 방법이에요.')}
+      ${exportItemHtml(
+        'export-zip',
+        '📦',
+        'ZIP 파일로 저장 <em class="tag tag-best">가장 확실해요</em>',
+        '사진·동영상·첨부파일 <b>원본이 하나도 빠짐없이</b> 담겨요. 다른 컴퓨터나 휴대폰으로 옮길 때는 이걸로 하세요.',
+        'big',
+        '',
+        '<span class="export-how">열 때: 압축 풀기 → <b>📄 index.html</b> 누르기</span>'
+      )}
+      ${exportItemHtml(
+        'export-html',
+        '🌐',
+        '웹페이지 파일 하나로 저장 <em class="tag tag-soft">열기 쉬워요</em>',
+        '파일 하나라 보내고 열기 쉬워요. 단, <b>큰 동영상(15MB 넘게)은 사진(썸네일)으로만</b> 들어가요.',
+        false,
+        '',
+        bigWarn
+      )}
+      ${exportItemHtml('export-pdf', '🖨️', 'PDF로 저장 · 인쇄', '종이처럼 A4로 정리돼요. 인쇄 창에서 ‘PDF로 저장’을 고르세요. 동영상은 사진으로 들어가요.')}
     </div>
-    <p class="goal-note">💡 선생님께 제출할 때도 <b>웹페이지</b>나 <b>PDF</b> 파일을 내면 돼요.</p>`;
+    ${phoneGuideHtml()}
+    <p class="goal-note">💡 선생님께 낼 때는 <b>웹페이지 파일</b>이나 <b>PDF</b>를 내면 돼요. 동영상까지 보여 주고 싶으면 <b>ZIP</b>이나 🌈 <b>갤러리</b>로!</p>`;
 
   const autoLine = backup.available
     ? backup.count
@@ -120,11 +156,20 @@ export function finishStepHtml(o) {
     </div>
 
     <details class="more-tools" id="more-tools">
-      <summary><span>⚙️ 더 보기</span><small>압축 파일 · 용량 줄이기 · 예시 · 비우기 · 오류 신고</small></summary>
+      <summary><span>⚙️ 더 보기</span><small>${install.show ? '앱 설치 · ' : ''}용량 줄이기 · 예시 · 비우기 · 오류 신고</small></summary>
       <div class="more-body">
-        <div class="export-list">
-          ${exportItemHtml('export-zip', '📦', '압축 파일로 저장 (.zip)', '웹페이지와 사진·첨부파일이 폴더로 나뉘어 담겨요.')}
-        </div>
+        ${
+          install.show
+            ? `<div class="export-list">
+                 ${exportItemHtml(
+                   'install-app',
+                   '📲',
+                   install.done ? '앱으로 열려 있어요 ✓' : '앱처럼 설치하기 <small class="inline">(휴대폰 홈 화면 · 컴퓨터 바탕화면)</small>',
+                   install.done ? '홈 화면(바탕화면)의 아이콘으로 열었어요. 다음에도 그 아이콘을 누르면 돼요.' : '아이콘을 한 번 누르면 바로 열려요. 인터넷 주소를 다시 찾지 않아도 돼요.'
+                 )}
+               </div>`
+            : ''
+        }
         <h3 class="sub-title">📦 저장 공간</h3>
         <div class="storage-box">
           <p id="storage-info" class="pane-hint">계산 중…</p>
@@ -184,66 +229,33 @@ export function backupModalHtml({ name, snaps, deleted, focusDeleted = false }) 
     </div>`;
 }
 
-/* ---------------- 📲 휴대폰으로 보내기 ---------------- */
-/**
- * @param {{ gallery: { connected: boolean, myWork: { link, title } | null, qr: (text)=>string }, canShareFiles: boolean }} o
- */
-export function phoneModalHtml({ gallery, canShareFiles }) {
-  const steps = `
-    <ol class="phone-steps" aria-label="갤러리로 휴대폰에 가져가기">
-      <li><span class="ps-pic" aria-hidden="true">🚀</span><b>갤러리에 올리기</b><small>버튼 하나면 끝</small></li>
-      <li><span class="ps-pic" aria-hidden="true">📷</span><b>휴대폰 카메라로 QR 찍기</b><small>화면에 QR이 나와요</small></li>
-      <li><span class="ps-pic" aria-hidden="true">🎉</span><b>내 작품이 열려요</b><small>‘⬇️ 저장’도 돼요</small></li>
-    </ol>`;
-  let galleryPart;
-  if (gallery.connected) {
-    galleryPart = `
-      ${steps}
-      ${
-        gallery.myWork
-          ? `<div class="phone-qr">
-               <div class="phone-qr-img">${gallery.qr(gallery.myWork.link)}</div>
-               <div><b>지난번에 올린 ‘${esc(gallery.myWork.title)}’</b><small>지금 바로 휴대폰 카메라로 찍어 보세요. 그 뒤에 고친 내용은 다시 올려야 보여요.</small></div>
-             </div>`
-          : ''
-      }
-      <button type="button" class="btn btn-primary btn-lg btn-block" data-action="phone-share-gallery">🚀 ${gallery.myWork ? '새로 고친 것 다시 올리고 QR 받기' : '갤러리에 올리고 QR 받기'}</button>`;
-  } else {
-    galleryPart = `
-      ${steps}
-      <p class="pane-hint small">먼저 선생님이 알려 준 <b>우리 반 갤러리</b>에 연결해야 해요.</p>
-      <button type="button" class="btn btn-block" data-action="phone-connect-gallery">🌈 갤러리 연결하러 가기</button>`;
-  }
+/* ---------------- 📲 휴대폰에서 여는 법 (파일로 저장하기 카드 안) ---------------- */
+export function phoneGuideHtml() {
   return `
-    <div class="modal-card phone-card" role="dialog" aria-modal="true" aria-labelledby="phone-title">
-      <div class="modal-head">
-        <h2 id="phone-title">📲 휴대폰으로 보내기</h2>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="close-phone" aria-label="닫기">✕</button>
-      </div>
-
-      <section class="phone-way is-best">
-        <h3><span class="way-icon" aria-hidden="true">🌈</span> 갤러리 QR 찍기 <em class="tag">가장 쉬워요</em></h3>
-        ${galleryPart}
-      </section>
-
-      ${
-        canShareFiles
-          ? `<section class="phone-way">
-               <h3><span class="way-icon" aria-hidden="true">📤</span> 앱으로 바로 보내기</h3>
-               <p class="pane-hint small">웹페이지 파일을 만들어 <b>카카오톡 · 에어드롭 · Quick Share</b> 같은 앱으로 내 휴대폰에 보내요.</p>
-               <button type="button" class="btn btn-block" data-action="phone-share-file" id="phone-share-file">📤 보낼 파일 만들기</button>
-             </section>`
-          : ''
-      }
-
-      <section class="phone-way">
-        <h3><span class="way-icon" aria-hidden="true">💬</span> 파일 옮기기</h3>
-        <ol class="phone-mini">
-          <li><b>🌐 웹페이지로 저장</b>을 눌러 파일을 만들어요.</li>
-          <li>그 파일을 <b>카카오톡 ‘나와의 채팅’</b>, <b>구글 드라이브·클래스룸</b>, <b>이메일</b> 중 하나로 보내요.</li>
-          <li>휴대폰에서 그 파일을 눌러 열어요.</li>
+    <details class="phone-guide" id="phone-guide">
+      <summary><span class="pg-icon" aria-hidden="true">📲</span><span><b>휴대폰으로 옮겨서 열려면?</b><small>ZIP 파일 푸는 법 · 어떤 파일을 열까?</small></span></summary>
+      <div class="pg-body">
+        <ol class="phone-steps pg-steps">
+          <li><span class="ps-pic" aria-hidden="true">📦</span><b>ZIP 파일로 저장</b><small>위의 첫 번째 버튼</small></li>
+          <li><span class="ps-pic" aria-hidden="true">💬</span><b>휴대폰으로 보내기</b><small>카카오톡 ‘나와의 채팅’ · 구글 드라이브 · 클래스룸 · 이메일</small></li>
+          <li><span class="ps-pic" aria-hidden="true">🗂️</span><b>압축 풀기</b><small>휴대폰의 ‘파일’ 앱에서</small></li>
+          <li><span class="ps-pic" aria-hidden="true">📄</span><b>index.html 누르기</b><small>내 포트폴리오가 열려요</small></li>
         </ol>
-        <button type="button" class="btn btn-block" data-action="export-html"><b>🌐 웹페이지로 저장</b></button>
-      </section>
-    </div>`;
+        <div class="pg-unzip">
+          <p><b>🍎 아이폰·아이패드</b> ‘파일’ 앱에서 ZIP 파일을 <b>한 번 누르면</b> 같은 이름의 폴더로 저절로 풀려요.</p>
+          <p><b>🤖 안드로이드</b> ‘내 파일’ 또는 ‘Files’ 앱에서 ZIP 파일을 누르고 <b>‘압축 풀기’</b>를 눌러요.</p>
+          <p class="pg-small">카카오톡으로 받았다면 파일을 눌러 <b>저장</b>한 뒤, ‘파일’ 앱의 <b>다운로드</b> 폴더에서 찾아요.</p>
+        </div>
+        <div class="pg-tree" aria-label="압축을 풀면 보이는 것">
+          <div class="pg-row"><span aria-hidden="true">📁</span> 내이름_포트폴리오</div>
+          <div class="pg-row is-open"><span aria-hidden="true">📄</span> <b>index.html</b> <em class="pg-point">← 이것을 눌러요!</em></div>
+          <div class="pg-row is-sub"><span aria-hidden="true">📁</span> assets <small>동영상·첨부파일 (지우지 마세요)</small></div>
+        </div>
+        <ul class="pg-tips">
+          <li>🎬 휴대폰에서 동영상이 안 열리면 <b>assets → videos</b> 폴더의 동영상을 직접 눌러요.</li>
+          <li>🙋 압축 풀기가 어려우면 <b>🌐 웹페이지 파일 하나로 저장</b>해서 보내요. 누르면 바로 열려요.</li>
+          <li>🌈 갤러리에 올렸다면 <b>QR만 찍어도</b> 휴대폰에서 바로 열려요. <button type="button" class="link-btn" data-action="goto-gallery-goal">갤러리 카드로 가기</button></li>
+        </ul>
+      </div>
+    </details>`;
 }
