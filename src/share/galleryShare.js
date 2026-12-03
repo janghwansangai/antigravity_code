@@ -1,9 +1,9 @@
 /**
- * 포트폴리오 앱 ③단계의 '🌈 우리 반 갤러리'
+ * 포트폴리오 앱 ④ 완성! 단계의 '🌈 우리 반 갤러리에 올리기'
  *
  *   - 갤러리에 연결: 선생님이 알려 준 갤러리 주소를 붙여 넣기 (또는 QR로 갤러리를 한 번 열면 자동 연결)
  *     → 학생 화면에는 '갤러리 만들기' 안내가 나오지 않음
- *   - [🚀 갤러리에 공유하기]: PDF(추천) 또는 가벼운 웹페이지 ZIP을 만들어 선생님 드라이브 '작품 폴더'에 올리고
+ *   - [🚀 갤러리에 올리기]: PDF(추천) 또는 가벼운 웹페이지 ZIP을 만들어 선생님 드라이브 '작품 폴더'에 올리고
  *     갤러리에 바로 등록 (링크를 복사해 붙여 넣을 필요 없음). 다시 공유하면 전에 올린 것을 새것으로 바꿈.
  *
  * 갤러리 페이지(gallery.html)와 같은 주소(origin)라서 브라우저 기억(localStorage)을 함께 씁니다.
@@ -15,6 +15,7 @@
 import { fetchGallery, parseGalleryAddress, uploadFile } from '../gallery/api.js';
 import { escapeHtml as esc } from '../templates/portfolioRenderer.js';
 import { formatBytes } from '../utils/files.js';
+import qrcode from 'qrcode-generator';
 
 const mem = {
   get(key, fallback = null) {
@@ -38,6 +39,27 @@ export function galleryLinkFor(scriptUrl) {
   return `${new URL('./gallery.html', location.href).href}#s=${encodeURIComponent(scriptUrl)}`;
 }
 
+/** QR 그림(SVG 문자열) */
+export function qrSvg(text) {
+  const qr = qrcode(0, 'M');
+  qr.addData(text);
+  qr.make();
+  return qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true });
+}
+
+/** 갤러리에서 작품 하나를 바로 여는 주소(휴대폰 QR용) */
+export function galleryWorkLink(scriptUrl, workId) {
+  return `${galleryLinkFor(scriptUrl)}&v=${encodeURIComponent(workId)}`;
+}
+
+/** 이 포트폴리오를 지금 갤러리에 마지막으로 올린 작품 → { link, title } 또는 null */
+export function myGalleryWork(portfolioId) {
+  const g = currentGallery();
+  if (!g) return null;
+  const prev = mem.get(`gallery:shared:${g.scriptUrl}`, {})[portfolioId];
+  return prev?.id ? { link: galleryWorkLink(g.scriptUrl, prev.id), title: prev.title || '내 작품' } : null;
+}
+
 /** 이 브라우저가 기억하는 우리 반 갤러리 → { scriptUrl, link } 또는 null */
 export function currentGallery() {
   const last = mem.get('gallery:last', '');
@@ -56,7 +78,7 @@ async function galleryInfo(scriptUrl, { fresh = false } = {}) {
   return data;
 }
 
-/* ---------------- ③단계 화면 조각 ---------------- */
+/* ---------------- ④단계 화면 조각 ---------------- */
 let changing = false; // '다른 갤러리로 바꾸기'를 누른 상태(새 주소로 연결될 때까지 지금 갤러리는 그대로)
 
 /** 다른 갤러리로 바꾸기 시작 / 취소 */
@@ -64,21 +86,30 @@ export function setChangingGallery(on) {
   changing = !!on;
 }
 
-export function gallerySectionHtml(exportItemHtml) {
+export function isGalleryConnected() {
+  return Boolean(currentGallery());
+}
+
+/** ‘🌈 우리 반 갤러리에 올리기’ 카드 안쪽 */
+export function galleryGoalHtml() {
   const g = currentGallery();
   if (!g || changing) {
     return `
-    <p class="pane-hint">${
+    ${
       g
-        ? '바꿀 <b>갤러리 주소</b>를 붙여 넣고 ‘연결’을 누르세요. (그 갤러리의 QR을 열어도 바뀌어요)'
-        : '선생님이 알려 준 <b>우리 반 갤러리 주소</b>를 붙여 넣으면, 버튼 하나로 내 작품을 갤러리에 올릴 수 있어요. (선생님이 보여 준 QR로 갤러리를 한 번 열어도 자동으로 연결돼요)'
-    }</p>
+        ? '<p class="goal-note">바꿀 <b>갤러리 주소</b>를 붙여 넣고 ‘연결’을 누르세요.</p>'
+        : `<ol class="mini-steps">
+             <li><span>선생님이 알려 준 <b>갤러리 주소</b>를 복사해요.</span></li>
+             <li><span>아래 칸에 붙여 넣고 <b>연결</b>을 눌러요.</span></li>
+           </ol>`
+    }
     <div class="gallery-connect">
       <input class="input" id="gallery-address" type="url" inputmode="url" autocomplete="off" placeholder="갤러리 주소 붙여 넣기" aria-label="갤러리 주소" />
       <button type="button" class="btn btn-primary" data-action="gallery-connect">연결</button>
       ${g ? '<button type="button" class="btn" data-action="gallery-change-cancel">취소</button>' : ''}
     </div>
-    <p class="gallery-msg" id="gallery-msg" role="status"></p>`;
+    <p class="gallery-msg" id="gallery-msg" role="status"></p>
+    ${g ? '' : '<p class="goal-note">💡 선생님이 보여 준 <b>QR</b>로 갤러리를 한 번 열어도 저절로 연결돼요.</p>'}`;
   }
   const saved = mem.get('gallery:title', null);
   const title = saved?.scriptUrl === g.scriptUrl ? saved.title : '우리 반 갤러리';
@@ -86,15 +117,11 @@ export function gallerySectionHtml(exportItemHtml) {
     <div class="gallery-connected">
       <span class="gallery-connected-icon" aria-hidden="true">🌈</span>
       <div class="gallery-connected-text"><small>연결된 갤러리</small><b id="gallery-title">${esc(title)}</b></div>
-      <button type="button" class="btn btn-sm" data-action="gallery-change">🔄 다른 갤러리로 바꾸기</button>
+      <button type="button" class="btn btn-sm btn-ghost" data-action="gallery-change">바꾸기</button>
     </div>
-    <div class="export-list">
-      ${exportItemHtml('share-gallery', '🚀', '갤러리에 공유하기', '버튼 하나로 선생님 드라이브에 저장되고 우리 반 갤러리에 바로 올라가요. 링크를 복사할 필요 없어요.', true)}
-      <a class="export-item" href="${esc(g.link)}" target="_blank" rel="noopener">
-        <span class="export-icon" aria-hidden="true">🌈</span>
-        <span class="export-text"><b>우리 반 갤러리 열기 ↗</b><small>친구들 작품을 보고, 내가 올린 것을 확인해요.</small></span>
-      </a>
-    </div>`;
+    <button type="button" class="btn btn-primary btn-lg btn-block btn-big" data-action="share-gallery">🚀 갤러리에 올리기</button>
+    <a class="btn btn-block btn-big-sub" href="${esc(g.link)}" target="_blank" rel="noopener">👀 갤러리 구경하기 ↗</a>
+    <p class="goal-note">💡 올리고 나면 <b>휴대폰으로 볼 수 있는 QR</b>도 나와요. 다시 올리면 전에 올린 것이 새것으로 바뀌어요.</p>`;
 }
 
 /** 화면을 그린 뒤: 갤러리 제목을 최신으로 */
@@ -147,7 +174,7 @@ export async function openShareModal(ctx) {
   const g = currentGallery();
   if (!g) return;
   const { modal } = ctx;
-  modal.innerHTML = `<div class="modal-card share-card" role="dialog" aria-modal="true" aria-label="갤러리에 공유하기"><div class="modal-head"><h2>🚀 갤러리에 공유하기</h2><button type="button" class="btn btn-ghost btn-sm" data-action="close-share" aria-label="닫기">✕</button></div><p class="pane-hint">갤러리를 확인하는 중…</p></div>`;
+  modal.innerHTML = `<div class="modal-card share-card" role="dialog" aria-modal="true" aria-label="갤러리에 올리기"><div class="modal-head"><h2>🚀 갤러리에 올리기</h2><button type="button" class="btn btn-ghost btn-sm" data-action="close-share" aria-label="닫기">✕</button></div><p class="pane-hint">갤러리를 확인하는 중…</p></div>`;
   modal.hidden = false;
   let data;
   try {
@@ -176,7 +203,7 @@ export async function openShareModal(ctx) {
   const canReplace = prev && mine[prev.id] && data.items.some((x) => x.id === prev.id);
   card.innerHTML = `
     <form id="share-form" novalidate>
-      <div class="modal-head"><h2>🚀 갤러리에 공유하기</h2><button type="button" class="btn btn-ghost btn-sm" data-action="close-share" aria-label="닫기">✕</button></div>
+      <div class="modal-head"><h2>🚀 갤러리에 올리기</h2><button type="button" class="btn btn-ghost btn-sm" data-action="close-share" aria-label="닫기">✕</button></div>
       <p class="pane-hint">‘<b>${esc(data.title)}</b>’에 올려요. <button type="button" class="link-btn" data-action="share-change-gallery">다른 갤러리로 바꾸기</button><br />파일은 선생님 구글 드라이브에 저장되고, 친구들은 갤러리에서 바로 볼 수 있어요.</p>
       <div class="share-formats" role="radiogroup" aria-label="올릴 형식">
         <label class="share-format"><input type="radio" name="format" value="pdf" checked /><span><b>📄 PDF</b><em>추천</em><small>가볍고 빨리 열려요 · 갤러리에 표지 그림이 보여요 · 동영상은 썸네일로</small></span></label>
@@ -287,13 +314,18 @@ async function submitShare(ctx, g, data, form, prev) {
 function showDone(ctx, g, { r, blob, format, skipped, copied }) {
   const card = ctx.modal.querySelector('.share-card');
   if (!card) return;
+  const phoneLink = galleryWorkLink(g.scriptUrl, r.id);
   card.innerHTML = `
     <div class="modal-head"><h2>🎉 갤러리에 올렸어요!</h2><button type="button" class="btn btn-ghost btn-sm" data-action="close-share" aria-label="닫기">✕</button></div>
     <p class="share-done">${r.replaced ? '전에 올린 작품을 새것으로 바꿨어요. 친구들이 단 댓글은 그대로예요.' : '친구들이 우리 반 갤러리에서 바로 볼 수 있어요.'}<br />
       <small>${format === 'pdf' ? '📄 PDF' : '🌐 웹페이지'} · ${formatBytes(blob.size)}${skipped ? ` · 큰 동영상·파일 ${skipped}개는 썸네일·안내로 바꿔 가볍게 올렸어요` : ''}</small></p>
     ${r.shared === 'private' ? '<p class="pane-hint small">선생님 드라이브 설정 때문에 링크로는 열리지 않을 수 있지만, 갤러리에서는 볼 수 있어요.</p>' : ''}
+    <div class="phone-qr share-qr">
+      <div class="phone-qr-img">${qrSvg(phoneLink)}</div>
+      <div><b>📱 휴대폰으로 보기</b><small>휴대폰 카메라로 이 QR을 찍으면 내 작품이 바로 열려요. 휴대폰에서 ‘⬇️ 저장’을 누르면 간직할 수 있어요.</small></div>
+    </div>
     <div class="share-done-actions">
-      <a class="btn btn-primary btn-lg" href="${esc(g.link)}" target="_blank" rel="noopener">🌈 갤러리에서 보기 ↗</a>
+      <a class="btn btn-primary btn-lg" href="${esc(phoneLink)}" target="_blank" rel="noopener">🌈 갤러리에서 보기 ↗</a>
       <button type="button" class="btn" data-action="share-copy-link" data-link="${esc(r.link)}">🔗 ${copied ? '링크 복사됨 ✓' : '드라이브 링크 복사'}</button>
     </div>
     <p class="pane-hint small">링크는 선생님께 따로 낼 때(예: 클래스룸) 붙여 넣으면 돼요. 갤러리에는 이미 올라가 있어요.</p>`;

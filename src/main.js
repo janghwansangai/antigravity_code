@@ -3,7 +3,8 @@
  *
  * 화면 구성
  *   위: 이름표(누구의 포트폴리오인지 · 바꾸기) · 저장 상태 · 완성하기
- *   왼쪽: 3단계 편집 (① 내 소개 → ② 활동 기록 → ③ 꾸미기·저장)
+ *   왼쪽: 4단계 편집 (① 내 소개 → ② 활동 기록 → ③ 꾸미기 → ④ 완성!)
+ *         ④ 완성!은 하고 싶은 일 세 가지(갤러리에 올리기 · 파일로 저장하기 · 다음에 이어서 하기)로 나눔
  *   오른쪽: 실시간 미리보기 (PC / 휴대폰 / PDF)
  *   좁은 화면(태블릿·휴대폰): 아래쪽 버튼으로 편집 ↔ 미리보기 전환
  *
@@ -24,7 +25,7 @@ import {
   renderPrintDocumentHtml
 } from './templates/portfolioRenderer.js';
 import { attachPortfolioInteractions } from './templates/portfolioRuntime.js';
-import { exportSingleHtmlFile } from './export/htmlExporter.js';
+import { buildSingleHtmlString, exportSingleHtmlFile, portfolioFileBaseName } from './export/htmlExporter.js';
 import { generatePortfolioZip } from './export/zipExporter.js';
 import { triggerPdfPrint } from './export/pdfExporter.js';
 import { PHOTO_SIZES, dataUrlToBlob, formatBytes, getImageSize, isImageFile, rotateImage, shrinkImage, uid } from './utils/files.js';
@@ -32,10 +33,22 @@ import { openPhotoEditor } from './editor/photoEditor.js';
 import { openCamera } from './editor/camera.js';
 import { ingestFiles, estimateStoredBytes } from './media/ingest.js';
 import { openBugReport, setBugScreen } from './utils/bugReport.js';
-import { connectGallery, copyShareLink, gallerySectionHtml, hydrateGallerySection, openShareModal, setChangingGallery } from './share/galleryShare.js';
+import {
+  connectGallery,
+  copyShareLink,
+  galleryGoalHtml,
+  hydrateGallerySection,
+  isGalleryConnected,
+  myGalleryWork,
+  openShareModal,
+  qrSvg,
+  setChangingGallery
+} from './share/galleryShare.js';
+import { backupModalHtml, finishStepHtml, phoneModalHtml, whenText } from './finish/finish.js';
+import { backupStore } from './state/backup.js';
 import { VIDEO_SIZES, DEFAULT_VIDEO_SIDE, canCompressVideo, compressVideo, renameForType } from './utils/videoCompress.js';
 import { mediaMime, totalMediaBytes, walkMedia } from './media/model.js';
-import { PROJECT_EXT, canSaveInPlace, readProjectFile, saveProjectFile, savedFileName } from './project/projectFile.js';
+import { PROJECT_EXT, canSaveInPlace, forgetSavedFile, readProjectFile, saveProjectFile, savedFileName } from './project/projectFile.js';
 
 const app = document.getElementById('app');
 const $ = (sel) => app.querySelector(sel);
@@ -43,7 +56,8 @@ const $ = (sel) => app.querySelector(sel);
 const STEPS = [
   { id: 'profile', icon: '🙋', label: '내 소개' },
   { id: 'works', icon: '✏️', label: '활동 기록' },
-  { id: 'design', icon: '🎨', label: '꾸미기·저장' }
+  { id: 'design', icon: '🎨', label: '꾸미기' },
+  { id: 'finish', icon: '🎁', label: '완성!' }
 ];
 const SCHOOL_LEVEL_LABELS = { elementary: '초등학교', middle: '중학교', high: '고등학교' };
 const EMPTY_PREVIEW_MESSAGE = '아직 활동 기록이 없어요. 왼쪽 ‘활동 기록’에서 첫 활동을 추가해 보세요.';
@@ -72,10 +86,12 @@ const DOC_PRESETS = [
 ];
 
 const ui = {
-  step: 'profile', // 'profile' | 'works' | 'design'
+  step: 'profile', // 'profile' | 'works' | 'design' | 'finish'
+  finishOpen: null, // ④ 완성!에서 펼친 카드: 'gallery' | 'file' | 'continue' | null
   editingId: null, // 활동 기록 단계에서 편집 중인 활동 id (없으면 목록)
   previewMode: 'desktop', // 'desktop' | 'mobile' | 'pdf'
   mobileView: 'edit', // 좁은 화면에서 보이는 쪽: 'edit' | 'preview'
+  uploadMoreOpen: false, // 활동 편집의 ⚙️ 사진·동영상 설정을 펼쳤는지
   uploading: 0
 };
 
@@ -158,6 +174,11 @@ function renderShell() {
       <button type="button" class="who-btn" data-action="open-switcher" id="who-btn" title="다른 친구의 포트폴리오로 바꾸기"></button>
       <div class="header-right">
         <span class="save-status" id="save-status" role="status" aria-live="polite"></span>
+        ${
+          location.protocol === 'file:'
+            ? '' // 파일 하나짜리(오프라인) 버전에는 도움말 페이지가 함께 없음
+            : '<a class="btn btn-ghost help-btn" href="./help.html" target="_blank" rel="noopener" title="그림으로 보는 도움말 (새 창)"><span aria-hidden="true">❓</span><span class="help-btn-text">도움말</span></a>'
+        }
         <button type="button" class="btn btn-primary" data-action="go-export">🎁 완성하기</button>
       </div>
     </header>
@@ -192,6 +213,8 @@ function renderShell() {
 
     <div class="modal" id="switcher" hidden></div>
     <div class="modal" id="share-modal" hidden></div>
+    <div class="modal" id="backup-modal" hidden></div>
+    <div class="modal" id="phone-modal" hidden></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   `;
 }
@@ -220,13 +243,24 @@ function renderEditor({ resetScroll = false } = {}) {
 
   if (ui.step === 'profile') body.innerHTML = profileStepHtml(state);
   else if (ui.step === 'works') body.innerHTML = editing ? workDetailHtml(state, editing) : worksListHtml(state);
-  else body.innerHTML = designStepHtml(state);
+  else if (ui.step === 'design') body.innerHTML = designStepHtml(state);
+  else body.innerHTML = finishHtml();
   // 🐞 오류 신고에 화면 이름만 알림(개인정보 없음)
-  setBugScreen(ui.step === 'profile' ? '학생앱 ① 내 소개' : ui.step === 'works' ? (editing ? '학생앱 ② 활동 편집' : '학생앱 ② 활동 목록') : '학생앱 ③ 꾸미기·저장');
+  setBugScreen(
+    ui.step === 'profile'
+      ? '학생앱 ① 내 소개'
+      : ui.step === 'works'
+        ? editing
+          ? '학생앱 ② 활동 편집'
+          : '학생앱 ② 활동 목록'
+        : ui.step === 'design'
+          ? '학생앱 ③ 꾸미기'
+          : '학생앱 ④ 완성'
+  );
 
   renderSteps();
   renderWho();
-  if (ui.step === 'design') {
+  if (ui.step === 'finish') {
     updateStorageInfo();
     hydrateGallerySection($);
   }
@@ -245,7 +279,7 @@ function sampleNoticeHtml(state) {
   if (!state.isSample) return '';
   return `
     <div class="notice">
-      <p><b>👋 지금은 예시가 채워져 있어요.</b><br />오른쪽 미리보기를 구경한 뒤, 내 포트폴리오를 시작해 보세요.</p>
+      <p><b>👋 지금은 예시가 채워져 있어요.</b><br /><span class="on-wide">오른쪽 미리보기를</span><span class="on-narrow">아래 <b>👀 미리보기</b>를 눌러</span> 구경한 뒤, 내 포트폴리오를 시작해 보세요.</p>
       <div class="notice-actions">
         <button type="button" class="btn btn-primary btn-sm" data-action="start-blank">✨ 내 포트폴리오 시작하기</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="dismiss-sample">예시를 고쳐서 쓸게요</button>
@@ -344,7 +378,7 @@ function worksListHtml(state) {
     ${
       works.length
         ? `<ol class="work-list">${works.map(workCardHtml).join('')}</ol>
-           <button type="button" class="btn btn-block" data-action="go-step" data-step="design">다음: 꾸미고 저장하기 →</button>`
+           <button type="button" class="btn btn-block" data-action="go-step" data-step="design">다음: 꾸미기 →</button>`
         : `<div class="empty">
              <div class="empty-icon" aria-hidden="true">🐣</div>
              <p><b>아직 기록이 없어요</b><br />‘새 활동’을 누르거나, 사진을 골라 바로 시작해 보세요.</p>
@@ -510,25 +544,28 @@ function workDetailHtml(state, w) {
         <button type="button" class="btn btn-sm" data-action="camera" data-mode="doc">📄 문서 스캔</button>
         <button type="button" class="btn btn-sm" data-action="paste-clipboard">📋 캡처 붙여넣기</button>
       </div>
-      <div class="row upload-options">
-        <label class="field"><span class="field-label">사진 배치</span>${selectBox('work.photoLayout', w.photoLayout, PHOTO_LAYOUT_OPTIONS, '사진 배치')}</label>
-        <label class="field"><span class="field-label">새로 올릴 사진 화질</span>${selectBox(
-          'settings.photoMaxSide',
-          String(state.settings.photoMaxSide),
-          PHOTO_SIZES.map((x) => [String(x.value), x.label]),
-          '사진 화질'
-        )}</label>
-        <label class="field"><span class="field-label">새로 올릴 동영상 크기</span>${selectBox(
-          'settings.videoMaxSide',
-          String(state.settings.videoMaxSide),
-          VIDEO_SIZES.map((x) => [String(x.value), x.label]),
-          '동영상 크기'
-        )}</label>
-      </div>
       <p class="upload-help">끌어다 놓기 · 여러 개 한꺼번에 · 캡처한 화면은 Ctrl+V(맥 ⌘+V)로 바로 붙여넣기<br />방향은 <b>↻</b>, 필요한 부분만 <b>✂️</b>, 얼굴 가리기·문서 반듯하게는 <b>✏️ 고치기</b></p>
       ${ui.uploading ? `<p class="uploading" data-upload-status>⏳ 올리는 중… 잠깐만 기다려 주세요</p>` : ''}
       ${photos.length ? `<ul class="photo-grid">${photos.map(photoItemHtml).join('')}</ul>` : ''}
       ${w.attachments.length ? `<ul class="file-list">${w.attachments.map(fileItemHtml).join('')}</ul>` : ''}
+      <details class="upload-more"${ui.uploadMoreOpen ? ' open' : ''}>
+        <summary>⚙️ 사진·동영상 설정 <span class="muted">(배치 · 화질 · 크기)</span></summary>
+        <div class="row upload-options">
+          <label class="field"><span class="field-label">사진 배치</span>${selectBox('work.photoLayout', w.photoLayout, PHOTO_LAYOUT_OPTIONS, '사진 배치')}</label>
+          <label class="field"><span class="field-label">새로 올릴 사진 화질</span>${selectBox(
+            'settings.photoMaxSide',
+            String(state.settings.photoMaxSide),
+            PHOTO_SIZES.map((x) => [String(x.value), x.label]),
+            '사진 화질'
+          )}</label>
+          <label class="field"><span class="field-label">새로 올릴 동영상 크기</span>${selectBox(
+            'settings.videoMaxSide',
+            String(state.settings.videoMaxSide),
+            VIDEO_SIZES.map((x) => [String(x.value), x.label]),
+            '동영상 크기'
+          )}</label>
+        </div>
+      </details>
     </div>
 
     ${field('무엇을 했나요?', textarea('work.content', w.content, '활동 내용이나 내가 쓴 글을 적어 보세요.\n예: 친구들과 학교 화단에 강낭콩을 심고, 2주 동안 키를 재서 그래프로 그렸다.', 6))}
@@ -555,7 +592,7 @@ function workDetailHtml(state, w) {
 }
 
 /* ------------------------------------------------------------------ */
-/* ③ 꾸미기·저장                                                        */
+/* ③ 꾸미기                                                             */
 /* ------------------------------------------------------------------ */
 function templateCardHtml(t, selectedId) {
   const on = t.id === selectedId;
@@ -569,11 +606,172 @@ function templateCardHtml(t, selectedId) {
     </button>`;
 }
 
-function exportItemHtml(action, icon, title, desc, primary = false) {
-  return `<button type="button" class="export-item${primary ? ' is-primary' : ''}" data-action="${action}">
-      <span class="export-icon" aria-hidden="true">${icon}</span>
-      <span class="export-text"><b>${title}</b><small>${desc}</small></span>
-    </button>`;
+/* ------------------------------------------------------------------ */
+/* ④ 완성!                                                              */
+/* ------------------------------------------------------------------ */
+function finishHtml() {
+  const pid = store.getPortfolioId();
+  return finishStepHtml({
+    open: ui.finishOpen,
+    gallery: { connected: isGalleryConnected(), html: galleryGoalHtml },
+    save: {
+      fileName: savedFileName(pid),
+      canSaveInPlace: canSaveInPlace(),
+      projectExt: PROJECT_EXT,
+      fileAutoAt: fileAuto.pid === pid ? fileAuto.lastAt : 0,
+      fileAutoError: fileAuto.pid === pid ? fileAuto.error : ''
+    },
+    backup: { available: backupStore.available(), count: backupCount, lastAt: backupStore.lastBackupAt(pid) },
+    storage: { canCompressVideo: canCompressVideo() }
+  });
+}
+
+/** ④ 완성!의 카드 하나를 펼칩니다(다른 카드는 접힘). */
+function openGoal(goal, { scroll = true } = {}) {
+  ui.finishOpen = goal;
+  if (ui.step !== 'finish') setStep('finish');
+  else renderEditor();
+  if (goal === 'continue') refreshBackupCount();
+  if (scroll && goal) requestAnimationFrame(() => $(`#goal-${goal}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+}
+
+/* ---------- ⏪ 자동 백업 ---------- */
+let backupCount = 0;
+async function refreshBackupCount() {
+  const pid = store.getPortfolioId();
+  try {
+    await backupStore.init();
+    const n = (await backupStore.list(pid)).length;
+    if (n !== backupCount && store.getPortfolioId() === pid) {
+      backupCount = n;
+      if (ui.step === 'finish' && ui.finishOpen === 'continue') renderEditor();
+    }
+  } catch {
+    /* 백업을 못 써도 괜찮음 */
+  }
+}
+
+async function openBackups({ focusDeleted = false } = {}) {
+  await store.refreshIndex();
+  await backupStore.init();
+  await backupStore.queue; // 막 만든 백업까지 보이게
+  const pid = store.getPortfolioId();
+  const all = await backupStore.list();
+  const alive = new Set(store.listPortfolios().map((x) => x.id));
+  const newestDeleted = new Map();
+  all.forEach((m) => {
+    if (!alive.has(m.pid) && !newestDeleted.has(m.pid)) newestDeleted.set(m.pid, m);
+  });
+  const modal = $('#backup-modal');
+  modal.innerHTML = backupModalHtml({
+    name: store.getState().profile.studentName,
+    snaps: all.filter((m) => m.pid === pid),
+    deleted: [...newestDeleted.values()],
+    focusDeleted
+  });
+  modal.hidden = false;
+  modal.querySelector(focusDeleted ? '[data-action="revive-backup"]' : '[data-action="restore-backup"], [data-action="close-backups"]')?.focus();
+}
+
+function closeBackups() {
+  const m = $('#backup-modal');
+  m.hidden = true;
+  m.innerHTML = '';
+}
+
+/** 지운 포트폴리오 백업이 있는지(포트폴리오 바꾸기 창에 ‘되살리기’를 보여 줄지) */
+async function hasDeletedBackups() {
+  try {
+    if (!(await backupStore.init())) return false;
+    const alive = new Set(store.listPortfolios().map((x) => x.id));
+    return (await backupStore.list()).some((m) => !alive.has(m.pid));
+  } catch {
+    return false;
+  }
+}
+
+async function restoreFromBackup(snapId, revive) {
+  const metas = await backupStore.list();
+  const meta = metas.find((m) => m.id === snapId);
+  if (!meta) return;
+  const when = whenText(meta.at);
+  const ask = revive
+    ? `‘${meta.name || '이름 없음'}’ 포트폴리오를 되살릴까요?\n(${when} 모습으로 돌아와요)`
+    : `${when} 모습으로 되돌릴까요?\n지금 모습도 따로 백업해 두니까, 다시 돌아올 수 있어요.`;
+  if (!confirm(ask)) return;
+  closeBackups();
+  toast('되돌리는 중…', { sticky: true });
+  try {
+    const result = await store.restoreBackup(snapId);
+    if (!result) throw new Error('no backup');
+    await afterPortfolioChanged(
+      result === 'revived' ? `🎉 ‘${store.getState().profile.studentName || '이름 없음'}’ 포트폴리오를 되살렸어요!` : `⏪ ${when} 모습으로 되돌렸어요.`
+    );
+    refreshBackupCount();
+  } catch (err) {
+    console.error(err);
+    toast('되돌리지 못했어요. 다시 해 보거나 ‘🐞 오류 신고’로 알려 주세요.', { duration: 6000 });
+  }
+}
+
+/* ---------- 📲 휴대폰으로 보내기 ---------- */
+let phoneFile = null; // 미리 만들어 둔 보낼 파일(공유 창은 누른 순간에 열어야 해서 두 번 누름)
+
+function canShareFiles() {
+  try {
+    return (
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: [new File(['x'], 'a.html', { type: 'text/html' })] })
+    );
+  } catch {
+    return false;
+  }
+}
+
+function openPhone() {
+  phoneFile = null;
+  const modal = $('#phone-modal');
+  modal.innerHTML = phoneModalHtml({
+    gallery: { connected: isGalleryConnected(), myWork: myGalleryWork(store.getPortfolioId()), qr: qrSvg },
+    canShareFiles: canShareFiles()
+  });
+  modal.hidden = false;
+  modal.querySelector('[data-action="close-phone"]')?.focus();
+}
+
+function closePhone() {
+  const m = $('#phone-modal');
+  m.hidden = true;
+  m.innerHTML = '';
+  phoneFile = null;
+}
+
+async function phoneShareFile(button) {
+  if (!phoneFile) {
+    button.disabled = true;
+    button.textContent = '파일 만드는 중…';
+    try {
+      await store.flush();
+      const state = store.getState();
+      const { html } = await buildSingleHtmlString(state);
+      phoneFile = new File([html], `${portfolioFileBaseName(state)}.html`, { type: 'text/html' });
+      button.textContent = '📤 보내기 (앱 고르기)';
+      button.classList.add('btn-primary');
+    } catch (err) {
+      console.error(err);
+      button.textContent = '📤 보낼 파일 만들기';
+      toast('파일을 만들지 못했어요. 다시 눌러 주세요.');
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
+  try {
+    await navigator.share({ files: [phoneFile], title: phoneFile.name });
+  } catch (err) {
+    if (err?.name !== 'AbortError') toast('보내기 창을 열지 못했어요. ‘웹페이지로 저장’으로 파일을 옮겨 주세요.', { duration: 5000 });
+  }
 }
 
 function designStepHtml(state) {
@@ -593,52 +791,7 @@ function designStepHtml(state) {
       <p class="muted">이럴 때 좋아요: ${esc(tpl.bestFor)}</p>
     </div>
 
-    <h2 class="pane-title" id="export-section">🎁 저장하고 내보내기</h2>
-    <div class="export-list">
-      ${exportItemHtml('export-html', '🌐', '웹페이지 파일로 저장 (.html)', '파일 하나에 사진·PDF까지 모두 담겨요. 선생님께 제출하거나 휴대폰에서 바로 열 수 있어요.', true)}
-      ${exportItemHtml('export-pdf', '🖨️', 'PDF로 저장 · 인쇄', 'A4 문서로 정리돼요. 인쇄 창에서 ‘PDF로 저장’을 고르세요.')}
-      ${exportItemHtml('export-zip', '📦', '압축 파일로 저장 (.zip)', '웹페이지와 사진·첨부파일이 폴더로 나뉘어 담겨요.')}
-    </div>
-
-    <h3 class="sub-title" id="gallery-section">🌈 우리 반 갤러리</h3>
-    ${gallerySectionHtml(exportItemHtml)}
-
-    <h3 class="sub-title" id="project-section">💾 프로젝트 파일 (이어서 편집하기)</h3>
-    <p class="pane-hint">작업은 이 브라우저에 자동 저장돼요. 사진·동영상·PDF까지 모두 담긴 <b>프로젝트 파일(${PROJECT_EXT})</b>로 이 컴퓨터에 저장해 두면, 다른 컴퓨터에서도 ‘열기’로 이어서 할 수 있어요.</p>
-    <div class="export-list">
-      ${exportItemHtml(
-        'save-project',
-        '💾',
-        savedFileName(store.getPortfolioId()) ? `저장 (‘${esc(savedFileName(store.getPortfolioId()))}’에 덮어쓰기)` : '프로젝트 파일 저장',
-        canSaveInPlace() ? '처음 한 번 저장할 곳을 고르면, 다음부터는 누르기만 하면 같은 파일에 저장돼요.' : '내려받기 폴더에 저장돼요.'
-      )}
-      ${canSaveInPlace() ? exportItemHtml('save-project-as', '🗂️', '다른 이름으로 저장', '다른 위치나 이름으로 새로 저장해요.') : ''}
-      <label class="export-item">
-        <input type="file" hidden data-upload="project" />
-        <span class="export-icon" aria-hidden="true">📂</span>
-        <span class="export-text"><b>프로젝트 파일 열기</b><small>${PROJECT_EXT} 파일(예전 .json 백업도 가능)을 열어요. 지금 포트폴리오는 그대로 두고 새로 열려요.</small></span>
-      </label>
-    </div>
-
-    <h3 class="sub-title">📦 저장 공간</h3>
-    <div class="storage-box">
-      <p id="storage-info" class="pane-hint">계산 중…</p>
-      <div class="storage-actions">
-        <button type="button" class="btn btn-sm" data-action="shrink-photos">🗜️ 사진 용량 줄이기 (긴 변 1280px로)</button>
-        <button type="button" class="btn btn-sm" data-action="shrink-videos"${canCompressVideo() ? '' : ' disabled'}>🎬 동영상 용량 줄이기</button>
-      </div>
-      <p class="pane-hint small">${
-        canCompressVideo()
-          ? '휴대폰으로 옮기거나 친구에게 보낼 때 가벼워져요. 동영상은 ‘새로 올릴 동영상 크기’(없으면 720p)에 맞춰 MP4로 줄여요. PDF 원본은 그대로예요.'
-          : '사진이 많아 무거우면 눌러 보세요. (이 브라우저는 동영상 줄이기를 못 해요. 크롬·엣지·웨일·최신 사파리에서 해 주세요.)'
-      }</p>
-    </div>
-
-    <div class="danger-row">
-      <button type="button" class="btn btn-ghost btn-sm" data-action="bug-report">🐞 오류 신고</button>
-      <button type="button" class="btn btn-ghost btn-sm" data-action="load-sample">예시로 채워 보기</button>
-      <button type="button" class="btn btn-danger-text btn-sm" data-action="reset-current">이 포트폴리오 비우기</button>
-    </div>
+    <button type="button" class="btn btn-primary btn-lg btn-block next-step" data-action="go-step" data-step="finish">다음: 완성하기 🎁</button>
   `;
 }
 
@@ -647,9 +800,26 @@ function designStepHtml(state) {
 /* ------------------------------------------------------------------ */
 async function openSwitcher() {
   await store.flush();
+  renderSwitcher();
+  const modal = $('#switcher');
+  modal.hidden = false;
+  modal.querySelector('.who-item.is-on .who-item-main, .who-item-main')?.focus();
+  // 다른 창(탭)에서 만든 포트폴리오도 보이게: 저장소의 목록을 다시 읽어 바뀌었으면 다시 그림
+  const before = listKey();
+  await store.refreshIndex();
+  if (!modal.hidden && listKey() !== before) renderSwitcher();
+  const yes = await hasDeletedBackups();
+  const link = modal.querySelector('#deleted-link');
+  if (link) link.hidden = !yes;
+}
+
+const listKey = () => store.listPortfolios().map((x) => `${x.id}:${x.studentName}`).join('|');
+
+function renderSwitcher() {
   const currentId = store.getPortfolioId();
   const list = store.listPortfolios();
   const modal = $('#switcher');
+  const linkShown = modal.querySelector('#deleted-link') && !modal.querySelector('#deleted-link').hidden && !modal.hidden;
   modal.innerHTML = `
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="switcher-title">
       <div class="modal-head">
@@ -672,10 +842,9 @@ async function openSwitcher() {
           .join('')}
       </ul>
       <button type="button" class="btn btn-primary btn-block btn-lg" data-action="new-portfolio">＋ 새 친구 포트폴리오 만들기</button>
-      <p class="modal-note">💡 학교 컴퓨터라면 다 쓴 뒤 ‘작업 백업 저장’으로 파일을 꼭 챙기세요. 다른 친구가 같은 컴퓨터를 쓰면 이 목록이 보여요.</p>
+      <p class="modal-note">💡 학교 컴퓨터라면 다 쓴 뒤 <b>④ 완성! → 💾 다음에 이어서 하기</b>에서 프로젝트 파일로 저장해 챙기세요. 다른 친구가 같은 컴퓨터를 쓰면 이 목록이 보여요.</p>
+      <p class="modal-note" id="deleted-link"${linkShown ? '' : ' hidden'}><button type="button" class="link-btn" data-action="open-deleted-backups">🗑️ 지운 포트폴리오 되살리기</button></p>
     </div>`;
-  modal.hidden = false;
-  modal.querySelector('.who-item.is-on .who-item-main, .who-item-main')?.focus();
 }
 
 function closeSwitcher() {
@@ -685,11 +854,18 @@ function closeSwitcher() {
 /** 다른 갤러리로 바꾸기: 주소 칸을 보여 주고 그 자리로 이동 (새 주소로 연결될 때까지 지금 갤러리는 그대로) */
 function startGalleryChange() {
   setChangingGallery(true);
-  if (ui.step !== 'design') setStep('design');
-  else renderEditor();
-  requestAnimationFrame(() => {
-    $('#gallery-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    $('#gallery-address')?.focus({ preventScroll: true });
+  openGoal('gallery');
+  requestAnimationFrame(() => $('#gallery-address')?.focus({ preventScroll: true }));
+}
+
+async function shareToGallery() {
+  setBugScreen('학생앱 갤러리 공유');
+  await openShareModal({
+    modal: $('#share-modal'),
+    portfolioId: store.getPortfolioId(),
+    getState: () => store.getState(),
+    flush: () => store.flush(),
+    toast
   });
 }
 
@@ -711,6 +887,8 @@ async function afterPortfolioChanged(message) {
   renderEditor({ resetScroll: true });
   renderPreview();
   backfillPhotoSizes();
+  backupCount = 0;
+  refreshBackupCount();
   if (message) toast(message);
 }
 
@@ -829,6 +1007,7 @@ function removePhoto(photoId) {
   const bucket = w && findPhoto(w, photoId);
   if (!bucket) return;
   store.markEdited();
+  store.snapshot('before-remove-media');
   store.updateWork(w.id, {
     [bucket]: w[bucket].filter((p) => p.id !== photoId),
     coverPhotoId: w.coverPhotoId === photoId ? '' : w.coverPhotoId
@@ -943,6 +1122,7 @@ function removeFile(fileId) {
   const w = currentWork();
   if (!w) return;
   store.markEdited();
+  store.snapshot('before-remove-media');
   store.updateWork(w.id, { attachments: w.attachments.filter((a) => a.id !== fileId) });
   renderEditor();
   schedulePreview();
@@ -1206,8 +1386,57 @@ async function updateStorageInfo() {
 }
 
 /* ---------- 프로젝트 파일 ---------- */
+/*
+ * 파일에도 저절로 저장(크롬·엣지 컴퓨터): ‘프로젝트 파일로 저장’으로 한 번 고른 파일에,
+ * 고친 내용이 있으면 3분마다 조용히 덮어씁니다. 다 쓰기 전에는 원래 파일이 그대로라 안전합니다.
+ */
+const FILE_AUTO_MS = 3 * 60 * 1000;
+const fileAuto = { pid: '', lastAt: 0, error: '', dirty: new Set(), timer: null };
+let fileQueue = Promise.resolve();
+
+function markFileSaved(pid) {
+  fileAuto.pid = pid;
+  fileAuto.lastAt = Date.now();
+  fileAuto.error = '';
+  fileAuto.dirty.delete(pid);
+}
+
+function onSaveStatusForFile(status) {
+  const pid = store.getPortfolioId();
+  if (status === 'saving') fileAuto.dirty.add(pid);
+  if (status !== 'saved' || !savedFileName(pid) || !fileAuto.dirty.has(pid) || fileAuto.timer) return;
+  const wait = Math.max(0, (fileAuto.pid === pid ? fileAuto.lastAt : 0) + FILE_AUTO_MS - Date.now());
+  fileAuto.timer = setTimeout(() => {
+    fileAuto.timer = null;
+    autoSaveFile(pid);
+  }, wait);
+}
+
+function autoSaveFile(pid) {
+  fileQueue = fileQueue.then(async () => {
+    if (pid !== store.getPortfolioId() || !savedFileName(pid) || !fileAuto.dirty.has(pid)) return;
+    if (ui.uploading > 0) {
+      onSaveStatusForFile('saved'); // 올리는 중이면 조금 뒤에 다시
+      return;
+    }
+    await store.flush();
+    try {
+      const r = await saveProjectFile(store.getState(), { portfolioId: pid, onlyInPlace: true });
+      if (r) markFileSaved(pid);
+    } catch (err) {
+      console.warn('파일에 저절로 저장하지 못함:', err);
+      fileAuto.pid = pid;
+      fileAuto.error = String(err?.name || err);
+      forgetSavedFile(pid); // 다음에 ‘저장’을 누르면 저장할 곳을 다시 고름
+    }
+    if (ui.step === 'finish' && ui.finishOpen === 'continue') renderEditor();
+  });
+  return fileQueue;
+}
+
 async function saveProject(button, saveAs = false) {
   await store.flush();
+  await fileQueue; // 저절로 저장하는 중이면 끝난 뒤에
   await runExport(button, '저장하는 중…', async () => {
     const r = await saveProjectFile(store.getState(), {
       portfolioId: store.getPortfolioId(),
@@ -1218,8 +1447,12 @@ async function saveProject(button, saveAs = false) {
       $('#toast').classList.remove('show');
       return;
     }
-    toast(r.inPlace ? `💾 ‘${r.name}’에 저장했어요.` : `💾 ‘${r.name}’ 파일을 내려받았어요. 잘 보관하세요!`, { duration: 5000 });
-    if (ui.step === 'design') renderEditor();
+    if (r.inPlace) markFileSaved(store.getPortfolioId());
+    toast(
+      r.inPlace ? `💾 ‘${r.name}’에 저장했어요. 이제 고칠 때마다 이 파일에도 저절로 저장돼요.` : `💾 ‘${r.name}’ 파일을 내려받았어요. 잘 보관하세요!`,
+      { duration: 5000 }
+    );
+    if (ui.step === 'finish') renderEditor();
   });
 }
 
@@ -1274,6 +1507,14 @@ async function onClick(e) {
     closeShare();
     return;
   }
+  if (e.target === $('#backup-modal')) {
+    closeBackups();
+    return;
+  }
+  if (e.target === $('#phone-modal')) {
+    closePhone();
+    return;
+  }
   const el = e.target.closest('[data-action]');
   if (!el || !app.contains(el) || el.disabled) return;
   const { action, id } = el.dataset;
@@ -1283,10 +1524,46 @@ async function onClick(e) {
       setStep(el.dataset.step);
       break;
     case 'go-export':
-      setStep('design');
       ui.mobileView = 'edit';
       applyMobileView();
-      requestAnimationFrame(() => $('#export-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+      setStep('finish');
+      break;
+    case 'toggle-goal':
+      openGoal(ui.finishOpen === el.dataset.goal ? null : el.dataset.goal, { scroll: ui.finishOpen !== el.dataset.goal });
+      break;
+    case 'open-phone':
+      openPhone();
+      break;
+    case 'close-phone':
+      closePhone();
+      break;
+    case 'phone-share-gallery':
+      closePhone();
+      await shareToGallery();
+      break;
+    case 'phone-connect-gallery':
+      closePhone();
+      openGoal('gallery');
+      requestAnimationFrame(() => $('#gallery-address')?.focus({ preventScroll: true }));
+      break;
+    case 'phone-share-file':
+      await phoneShareFile(el);
+      break;
+    case 'open-backups':
+      await openBackups();
+      break;
+    case 'open-deleted-backups':
+      closeSwitcher();
+      await openBackups({ focusDeleted: true });
+      break;
+    case 'close-backups':
+      closeBackups();
+      break;
+    case 'restore-backup':
+      await restoreFromBackup(Number(id), false);
+      break;
+    case 'revive-backup':
+      await restoreFromBackup(Number(id), true);
       break;
     case 'add-work':
       store.markEdited();
@@ -1448,14 +1725,7 @@ async function onClick(e) {
       startGalleryChange();
       break;
     case 'share-gallery':
-      setBugScreen('학생앱 갤러리 공유');
-      await openShareModal({
-        modal: $('#share-modal'),
-        portfolioId: store.getPortfolioId(),
-        getState: () => store.getState(),
-        flush: () => store.flush(),
-        toast
-      });
+      await shareToGallery();
       break;
     case 'close-share':
       closeShare();
@@ -1481,7 +1751,7 @@ async function onClick(e) {
     case 'delete-portfolio': {
       const target = store.listPortfolios().find((x) => x.id === id);
       const name = target?.studentName || '이름 없음';
-      if (!confirm(`‘${name}’ 포트폴리오를 이 컴퓨터에서 지울까요?\n지우면 되돌릴 수 없어요. (백업 파일이 있다면 다시 불러올 수 있어요)`)) return;
+      if (!confirm(`‘${name}’ 포트폴리오를 이 컴퓨터에서 지울까요?\n(실수로 지웠다면 ‘🗑️ 지운 포트폴리오 되살리기’로 다시 살릴 수 있어요)`)) return;
       const wasCurrent = id === store.getPortfolioId();
       await store.deletePortfolio(id);
       if (wasCurrent) await afterPortfolioChanged(`‘${name}’ 포트폴리오를 지웠어요.`);
@@ -1519,7 +1789,7 @@ function onInput(e) {
       store.setVideoMaxSide(Number(t.value));
       toast(
         Number(t.value)
-          ? '앞으로 올리는 동영상을 줄여서 저장해요. 이미 올린 동영상은 ‘저장 공간’의 🎬 버튼으로 줄일 수 있어요.'
+          ? '앞으로 올리는 동영상을 줄여서 저장해요. 이미 올린 동영상은 ④ 완성! → ⚙️ 더 보기 → 🎬 동영상 용량 줄이기로 줄일 수 있어요.'
           : '앞으로 올리는 동영상은 원본 그대로 저장해요(용량이 커요).',
         { duration: 5000 }
       );
@@ -1597,6 +1867,8 @@ function onPaste(e) {
 function onKeyDown(e) {
   if (e.key === 'Escape' && !$('#switcher').hidden) closeSwitcher();
   if (e.key === 'Escape' && !$('#share-modal').hidden) closeShare();
+  if (e.key === 'Escape' && !$('#backup-modal').hidden) closeBackups();
+  if (e.key === 'Escape' && !$('#phone-modal').hidden) closePhone();
   if (e.key === 'Enter' && e.target.id === 'gallery-address') {
     e.preventDefault();
     $('[data-action="gallery-connect"]')?.click();
@@ -1607,6 +1879,13 @@ function bindEvents() {
   app.addEventListener('click', onClick);
   app.addEventListener('input', onInput);
   app.addEventListener('change', onChange);
+  app.addEventListener(
+    'toggle',
+    (e) => {
+      if (e.target.classList?.contains('upload-more')) ui.uploadMoreOpen = e.target.open;
+    },
+    true
+  );
   app.addEventListener('dragover', onDragOver);
   app.addEventListener('dragleave', onDragLeave);
   app.addEventListener('drop', onDrop);
@@ -1641,10 +1920,13 @@ async function bootstrap() {
   renderShell();
   bindEvents();
   store.onStatus(showSaveStatus);
+  store.onStatus(onSaveStatusForFile);
+  backupStore.onChange(refreshBackupCount);
   store.onConflict(() => {
     $('#conflict-banner').hidden = false;
   });
   await store.init();
+  refreshBackupCount();
   ui.step = store.getState().works.length ? 'works' : 'profile';
   applyMobileView();
   renderEditor();

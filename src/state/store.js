@@ -6,6 +6,8 @@
  * ▸ 사진·첨부파일은 'media' 저장소에 한 번만 저장하고, 글을 고칠 때는 가벼운 글 데이터만 다시 저장합니다.
  *   (사진이 수십 장이어도 입력할 때마다 수십 MB를 복사하지 않도록)
  *
+ * ▸ 지우거나 통째로 바꾸기 전, 그리고 고치는 동안 5분마다 따로 떨어진 저장소에 자동 백업합니다(backup.js).
+ *
  * IndexedDB 구조 (DB: StudentPortfolioBuilderDB_v2, version 2)
  *   portfolioState  'index'          → { currentId, items: [{ id, studentName, portfolioTitle, updatedAt, workCount, photoCount, isSample }] }
  *                   'pf:<id>'        → 포트폴리오 상태 (사진·파일 데이터는 빼고 가벼운 글 정보만)
@@ -22,6 +24,7 @@ import {
 import { uid, DEFAULT_PHOTO_SIDE, PHOTO_SIZES } from '../utils/files.js';
 import { DEFAULT_VIDEO_SIDE, VIDEO_SIZES } from '../utils/videoCompress.js';
 import { walkMedia, hasData, stripState } from '../media/model.js';
+import { backupStore, AUTO_BACKUP_EVERY_MS } from './backup.js';
 
 const DB_NAME = 'StudentPortfolioBuilderDB_v2';
 const DB_VERSION = 2;
@@ -185,7 +188,8 @@ class PortfolioStore {
   async init() {
     try {
       this.db = await this.openDB();
-      const index = await this.get(STATE_STORE, INDEX_KEY);
+      // 목록(index)에서 빠져 버린 포트폴리오가 있으면 되찾습니다(예전 버전에서 여러 창을 함께 쓸 때 생길 수 있었음).
+      const index = await this.recoverIndex(await this.get(STATE_STORE, INDEX_KEY));
       if (index && Array.isArray(index.items) && index.items.length) {
         this.index = index;
         const ok = (await this.load(index.currentId)) || (await this.load(index.items[0].id));
@@ -203,6 +207,7 @@ class PortfolioStore {
       this.listenOtherTabs();
       if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
       this.emitStatus('saved');
+      this.snapshot('open'); // 열었을 때 모습 백업(지난 백업과 같으면 건너뜀)
     } catch (err) {
       console.warn('IndexedDB를 쓸 수 없어 이번 창에서만 기억합니다:', err);
       this.db = null;
@@ -227,6 +232,53 @@ class PortfolioStore {
       request.onerror = () => reject(request.error);
       request.onblocked = () => reject(new Error('다른 탭이 저장소를 사용 중입니다.'));
     });
+  }
+
+  /**
+   * 목록(index)에 없는 'pf:<id>' 저장본을 찾아 목록에 다시 넣습니다. 지우지 않고 더하기만 합니다.
+   * @returns 고친 목록(없으면 원래 값)
+   */
+  async recoverIndex(index) {
+    try {
+      const keys = await req(this.db.transaction(STATE_STORE, 'readonly').objectStore(STATE_STORE).getAllKeys());
+      const items = index && Array.isArray(index.items) ? index.items.filter((x) => x && x.id) : [];
+      const known = new Set(items.map((x) => x.id));
+      const lost = keys.map(String).filter((k) => k.startsWith('pf:') && !known.has(k.slice(3)));
+      if (!lost.length) return index;
+      for (const key of lost) {
+        const light = await this.get(STATE_STORE, key);
+        if (!light || !light.profile || !Array.isArray(light.works)) continue;
+        items.push({
+          id: key.slice(3),
+          studentName: str(light.profile.studentName),
+          portfolioTitle: str(light.profile.portfolioTitle),
+          updatedAt: 0,
+          workCount: light.works.length,
+          isSample: Boolean(light.isSample)
+        });
+      }
+      const fixed = { currentId: index?.currentId || items[0]?.id, items };
+      const tx = this.db.transaction(STATE_STORE, 'readwrite');
+      tx.objectStore(STATE_STORE).put(fixed, INDEX_KEY);
+      await txDone(tx);
+      console.info(`포트폴리오 ${lost.length}개를 목록에 되찾았습니다.`);
+      return fixed;
+    } catch (err) {
+      console.warn('목록 점검 실패(그대로 진행):', err);
+      return index;
+    }
+  }
+
+  /** 다른 창(탭)에서 만든 포트폴리오도 보이도록 저장소의 목록을 다시 읽습니다. */
+  async refreshIndex() {
+    if (!this.db) return;
+    await this.flush();
+    try {
+      const index = await this.get(STATE_STORE, INDEX_KEY);
+      if (index && Array.isArray(index.items)) this.index = { ...index, currentId: this.portfolioId };
+    } catch {
+      /* 그대로 */
+    }
   }
 
   get(store, key) {
@@ -274,10 +326,11 @@ class PortfolioStore {
   }
 
   /* ---------------- 불러오기 / 저장 ---------------- */
-  async load(id) {
-    if (!this.db || !id) return false;
+  /** 저장된 포트폴리오 하나를 사진까지 읽습니다(지금 보는 포트폴리오는 바꾸지 않음). */
+  async readPortfolio(id) {
+    if (!this.db || !id) return null;
     const light = await this.get(STATE_STORE, pfKey(id));
-    if (!light || !light.profile || !Array.isArray(light.works)) return false;
+    if (!light || !light.profile || !Array.isArray(light.works)) return null;
     const state = normalizeState(light);
 
     const tx = this.db.transaction(MEDIA_STORE, 'readonly');
@@ -296,7 +349,13 @@ class PortfolioStore {
       }
     });
     await Promise.all(jobs);
+    return { state, stored };
+  }
 
+  async load(id) {
+    const found = await this.readPortfolio(id);
+    if (!found) return false;
+    const { state, stored } = found;
     this.portfolioId = id;
     this.state = state;
     this.savedMediaIds = stored;
@@ -323,7 +382,6 @@ class PortfolioStore {
       workCount: state.works.length,
       isSample: Boolean(state.isSample)
     };
-    this.index = { currentId: pid, items: [entry, ...this.index.items.filter((x) => x.id !== pid)] };
 
     const tx = this.db.transaction([STATE_STORE, MEDIA_STORE], 'readwrite');
     const media = tx.objectStore(MEDIA_STORE);
@@ -331,7 +389,15 @@ class PortfolioStore {
     toDelete.forEach((id) => media.delete(mediaKey(pid, id)));
     const states = tx.objectStore(STATE_STORE);
     states.put(stripMedia(state), pfKey(pid));
-    states.put(this.index, INDEX_KEY);
+    // 목록은 저장소에 있는 최신 목록에 이 포트폴리오만 고쳐 씁니다.
+    // (다른 창에서 만든 친구 포트폴리오가 목록에서 빠지지 않도록 같은 저장 묶음 안에서 읽고 씀)
+    const indexReq = states.get(INDEX_KEY);
+    indexReq.onsuccess = () => {
+      const saved = indexReq.result;
+      const others = (saved && Array.isArray(saved.items) ? saved.items : this.index.items).filter((x) => x && x.id !== pid);
+      this.index = { currentId: pid, items: [entry, ...others] };
+      states.put(this.index, INDEX_KEY);
+    };
     await txDone(tx);
 
     if (pid === this.portfolioId) {
@@ -340,6 +406,58 @@ class PortfolioStore {
       this.mediaDirty = false;
     }
     this.channel?.postMessage({ type: 'saved', tabId: this.tabId, portfolioId: pid });
+    // 고치는 동안 5분마다 자동 백업(바뀐 게 있을 때만)
+    if (pid === this.portfolioId && Date.now() - backupStore.lastBackupAt(pid) > AUTO_BACKUP_EVERY_MS) {
+      backupStore.capture(pid, state, 'auto');
+    }
+  }
+
+  /* ---------------- 자동 백업 ---------------- */
+  /** 지금 모습을 따로 백업합니다(지우기·바꾸기 직전 등). 기다리지 않아도 지금 모습이 그대로 남습니다. */
+  snapshot(reason = 'auto') {
+    // 사진을 여러 장 연달아 뺄 때는 첫 번째 직전 모습 하나만 남깁니다.
+    if (reason === 'before-remove-media' && Date.now() - backupStore.lastBackupAt(this.portfolioId) < 30000) return Promise.resolve(false);
+    return backupStore.capture(this.portfolioId, this.state, reason);
+  }
+
+  /**
+   * 백업한 모습으로 되돌립니다. 되돌리기 전 지금 모습도 백업하므로 다시 되돌릴 수 있습니다.
+   * 지운 포트폴리오의 백업이면 그 포트폴리오를 다시 만듭니다.
+   * @returns {Promise<'current'|'switched'|'revived'|null>}
+   */
+  async restoreBackup(snapId) {
+    const found = await backupStore.read(snapId);
+    if (!found) return null;
+    const { meta } = found;
+    const restored = { ...normalizeState(found.state), isSample: false };
+    // 백업에 빠진 사진(저장 공간이 모자라 건너뛴 것)은 그 포트폴리오가 지금 갖고 있는 같은 사진으로 채웁니다.
+    const fillFrom = (source) => {
+      const have = new Map();
+      walkMedia(source, (m) => hasData(m) && have.set(m.id, m));
+      walkMedia(restored, (m) => {
+        if (hasData(m)) return;
+        const cur = have.get(m.id);
+        if (cur?.blob) m.blob = cur.blob;
+        else if (cur?.dataUrl) m.dataUrl = cur.dataUrl;
+      });
+    };
+
+    await this.flush();
+    if (meta.pid === this.portfolioId) {
+      fillFrom(this.state);
+      this.replaceState(restored, 'before-restore');
+      await this.flush();
+      return 'current';
+    }
+    const exists = (await this.get(STATE_STORE, pfKey(meta.pid)).catch(() => null)) != null;
+    if (exists && (await this.switchPortfolio(meta.pid))) {
+      fillFrom(this.state);
+      this.replaceState(restored, 'before-restore');
+      await this.flush();
+      return 'switched';
+    }
+    await this.startNew(restored, meta.pid);
+    return 'revived';
   }
 
   /** 저장을 줄 세워 한 번에 하나씩만 실행합니다. */
@@ -396,9 +514,9 @@ class PortfolioStore {
     return this.portfolioId;
   }
 
-  async startNew(state) {
+  async startNew(state, id = uid('pf')) {
     await this.flush();
-    this.portfolioId = uid('pf');
+    this.portfolioId = id;
     this.state = state;
     this.savedMediaIds = new Set();
     this.mediaDirty = true;
@@ -430,13 +548,26 @@ class PortfolioStore {
   async deletePortfolio(id) {
     if (!this.db) return;
     await this.flush();
+    // 지우기 전에 백업(나중에 '지운 포트폴리오 되살리기'로 되찾을 수 있게)
+    try {
+      const target = id === this.portfolioId ? this.state : (await this.readPortfolio(id))?.state;
+      if (target) await backupStore.capture(id, target, 'before-delete-portfolio');
+    } catch (err) {
+      console.warn('지우기 전 백업 실패:', err);
+    }
     const tx = this.db.transaction([STATE_STORE, MEDIA_STORE], 'readwrite');
     const media = tx.objectStore(MEDIA_STORE);
     const keys = await req(media.getAllKeys(mediaRange(id)));
     keys.forEach((k) => media.delete(k));
-    tx.objectStore(STATE_STORE).delete(pfKey(id));
-    this.index = { ...this.index, items: this.index.items.filter((x) => x.id !== id) };
-    tx.objectStore(STATE_STORE).put(this.index, INDEX_KEY);
+    const states = tx.objectStore(STATE_STORE);
+    states.delete(pfKey(id));
+    const indexReq = states.get(INDEX_KEY);
+    indexReq.onsuccess = () => {
+      const saved = indexReq.result;
+      const items = (saved && Array.isArray(saved.items) ? saved.items : this.index.items).filter((x) => x && x.id !== id);
+      this.index = { ...this.index, items };
+      states.put(this.index, INDEX_KEY);
+    };
     await txDone(tx);
 
     if (id === this.portfolioId) {
@@ -536,6 +667,8 @@ class PortfolioStore {
   }
 
   deleteWork(workId) {
+    const w = this.getWork(workId);
+    if (w && !isWorkEmpty(w)) this.snapshot('before-delete-work');
     this.state.works = this.state.works.filter((w) => w.id !== workId);
     this.changed();
   }
@@ -550,14 +683,15 @@ class PortfolioStore {
   }
 
   /** 지금 포트폴리오 내용을 통째로 바꿉니다(예시 불러오기·백업 불러오기·처음부터 다시). */
-  replaceState(next) {
+  replaceState(next, reason = 'before-reset') {
+    this.snapshot(reason);
     this.state = next;
     this.mediaDirty = true;
     this.changed();
   }
 
   loadSampleData() {
-    this.replaceState(sampleState());
+    this.replaceState(sampleState(), 'before-sample');
   }
 
   resetBlankData() {
@@ -571,7 +705,7 @@ class PortfolioStore {
 
   importState(jsonData) {
     if (!jsonData || typeof jsonData !== 'object' || !jsonData.profile || !Array.isArray(jsonData.works)) return false;
-    this.replaceState({ ...normalizeState(jsonData), isSample: false });
+    this.replaceState({ ...normalizeState(jsonData), isSample: false }, 'before-import');
     return true;
   }
 }

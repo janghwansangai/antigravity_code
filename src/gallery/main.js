@@ -65,6 +65,12 @@ const state = {
   onlyMine: false
 };
 
+/** 주소의 &v=<작품 번호>: 갤러리를 열자마자 그 작품을 펼침(휴대폰 QR로 들어온 경우) */
+function workFromHash() {
+  return new URLSearchParams(location.hash.slice(1)).get('v') || '';
+}
+let openOnLoad = '';
+
 function scriptFromHash() {
   const params = new URLSearchParams(location.hash.slice(1));
   const s = params.get('s');
@@ -175,7 +181,7 @@ function renderSetup() {
         </div>
       </div>
       <h1 class="g-h1">갤러리 만들기 <small>선생님용 · 10분</small></h1>
-      <p class="pane-hint">학생들이 포트폴리오 앱에서 <b>🚀 갤러리에 공유하기</b>를 누르면 작품이 <b>이 갤러리가 만든 드라이브 폴더</b>에 저장되고, 갤러리에 카드로 바로 모여요. 목록은 선생님 <b>구글 시트</b>에 쌓여서 시트에서 바로 숨기거나 지울 수 있어요. 서버·비용 없이 무료예요.</p>
+      <p class="pane-hint">학생들이 포트폴리오 앱에서 <b>🚀 갤러리에 올리기</b>를 누르면 작품이 <b>이 갤러리가 만든 드라이브 폴더</b>에 저장되고, 갤러리에 카드로 바로 모여요. 목록은 선생님 <b>구글 시트</b>에 쌓여서 시트에서 바로 숨기거나 지울 수 있어요. 서버·비용 없이 무료예요.</p>
       <div class="g-safe">
         <b>🔒 선생님 드라이브는 안전해요</b>
         <p>갤러리 코드는 딱 세 가지 권한만 받아요: <b>① 이 시트 하나</b>, <b>② 갤러리가 직접 만든 폴더·파일</b>, <b>③ 파일을 올리고 읽는 연결</b>. 선생님 드라이브의 다른 파일·폴더는 <b>목록도 내용도 볼 수 없어요</b>(구글이 막아 줌). 권한 허용 화면에도 ‘이 앱에서 사용하는 특정 Google Drive 파일만’이라고 나와요.</p>
@@ -630,6 +636,12 @@ async function load({ quiet = false } = {}) {
     const kept = Object.fromEntries(Object.entries(mine).filter(([id]) => ids.has(id)));
     if (Object.keys(kept).length !== Object.keys(mine).length) mem.set(mineKey(), kept);
     renderGrid();
+    if (openOnLoad) {
+      const id = openOnLoad;
+      openOnLoad = '';
+      if (data.items.some((x) => x.id === id)) openViewer(id);
+      else toast('그 작품은 지워졌거나 바뀌었어요. 목록에서 찾아보세요.');
+    }
   } catch {
     state.error = '갤러리를 불러오지 못했어요. 인터넷 연결을 확인하고 🔄을 눌러 주세요.';
     $('#g-status').textContent = `⚠️ ${state.error}`;
@@ -657,7 +669,7 @@ async function openAdd() {
   modal.innerHTML = `
     <form class="modal-card g-form" id="g-add-form" novalidate data-mode="${canUpload ? 'file' : 'link'}">
       <div class="modal-head"><h2>＋ 내 작품 올리기</h2><button type="button" class="btn btn-ghost btn-sm" data-g="close" aria-label="닫기">✕</button></div>
-      <p class="g-tip">💡 포트폴리오 앱에서 만들었다면 <b>③ 꾸미기·저장 → 🚀 갤러리에 공유하기</b>가 가장 편해요(파일을 고를 필요 없음).</p>
+      <p class="g-tip">💡 포트폴리오 앱에서 만들었다면 <b>④ 완성! → 🌈 우리 반 갤러리에 올리기</b>가 가장 편해요(파일을 고를 필요 없음).</p>
       ${
         canUpload
           ? `<div class="g-tabs" role="tablist">
@@ -783,7 +795,7 @@ async function submitAdd(form) {
   };
   if (mode === 'file') {
     if (!(file instanceof File) || !file.size) return fail('올릴 파일을 골라 주세요.', 'file');
-    if (file.size > (state.data?.maxUpload || 104857600)) return fail('파일이 너무 커요. 포트폴리오 앱의 🚀 갤러리에 공유하기(가볍게 만들어 올림)를 써 보세요.', 'file');
+    if (file.size > (state.data?.maxUpload || 104857600)) return fail('파일이 너무 커요. 포트폴리오 앱의 ④ 완성! → 🌈 우리 반 갤러리에 올리기(가볍게 만들어 올림)를 써 보세요.', 'file');
   } else if (!isValidLink(item.link)) return fail('링크가 올바르지 않아요. https:// 로 시작하는 주소를 붙여 넣어 주세요.', 'link');
   if (!item.name) return fail('이름을 적어 주세요.', 'name');
   if (!item.title) return fail('작품 제목을 적어 주세요.', 'title');
@@ -907,7 +919,7 @@ async function openViewer(id) {
     if (seq !== viewSeq) return;
     msg('펼치는 중…');
     if (isPdfBytes(bytes)) {
-      await showPdf(bytes, seq, msg);
+      await showPdf(bytes, seq, msg, it.title);
       return;
     }
     const { html, assets } = await buildViewHtml(bytes);
@@ -943,7 +955,7 @@ const isPdfBytes = (b) => b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3
 let pageUrls = [];
 
 /** PDF: 쪽 그림을 차례로 보여 줌. 앱에서 공유한 PDF는 들어 있는 JPEG를 바로 꺼내고(빠름), 다른 PDF는 pdf.js로 그림 */
-async function showPdf(bytes, seq, msg) {
+async function showPdf(bytes, seq, msg, title = '') {
   const { extractJpegPages } = await import('./viewer.js');
   let pages = extractJpegPages(bytes);
   if (!pages.length) {
@@ -957,6 +969,23 @@ async function showPdf(bytes, seq, msg) {
   pageUrls = pages.map((b) => URL.createObjectURL(b));
   const body = $('#g-viewer-body');
   body.innerHTML = `<div class="g-pdf-pages">${pageUrls.map((u, i) => `<img src="${u}" alt="${i + 1}쪽" loading="${i < 2 ? 'eager' : 'lazy'}" />`).join('')}</div>`;
+  addSaveButton(new Blob([bytes], { type: 'application/pdf' }), title, 'pdf');
+}
+
+/** 📖 보기 창 위쪽에 ‘⬇️ 저장’ 단추(휴대폰에 내려받아 간직) */
+let saveUrl = '';
+function addSaveButton(blob, title, ext) {
+  const head = $('.g-viewer-head');
+  if (!head || head.querySelector('[data-save]')) return;
+  if (saveUrl) URL.revokeObjectURL(saveUrl);
+  saveUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.className = 'btn btn-sm btn-primary';
+  a.href = saveUrl;
+  a.dataset.save = '1';
+  a.download = `${String(title || '포트폴리오').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60)}.${ext}`;
+  a.textContent = '⬇️ 저장';
+  head.insertBefore(a, head.querySelector('[data-g="close"]'));
 }
 
 /* ---------------- 🔀 다른 갤러리로 가기 ---------------- */
@@ -965,7 +994,7 @@ function openSwitch() {
   modal.innerHTML = `
     <form class="modal-card g-form" id="g-switch-form" novalidate>
       <div class="modal-head"><h2>🔀 다른 갤러리로 가기</h2><button type="button" class="btn btn-ghost btn-sm" data-g="close" aria-label="닫기">✕</button></div>
-      <p class="pane-hint">다른 반·다른 선생님의 <b>갤러리 주소</b>를 붙여 넣으세요. 이 브라우저에서 <b>🚀 갤러리에 공유하기</b>를 누르면 그 갤러리로 올라가요.</p>
+      <p class="pane-hint">다른 반·다른 선생님의 <b>갤러리 주소</b>를 붙여 넣으세요. 이 브라우저에서 <b>🚀 갤러리에 올리기</b>를 누르면 그 갤러리로 올라가요.</p>
       <label class="field"><span class="field-label">갤러리 주소</span><input class="input" name="address" type="url" inputmode="url" autocomplete="off" placeholder="https://…/gallery.html#s=…" /></label>
       <p class="g-form-error" id="g-form-error" role="alert"></p>
       <button type="submit" class="btn btn-primary btn-lg btn-block">이 갤러리로 가기</button>
@@ -1088,6 +1117,8 @@ function start() {
     return;
   }
   mem.set('gallery:last', galleryLink(state.scriptUrl));
+  openOnLoad = workFromHash();
+  if (openOnLoad) history.replaceState(null, '', galleryLink(state.scriptUrl)); // 새로 고침해도 다시 열리지 않게
   renderGalleryShell();
   // 목록은 이 페이지를 열 때와 🔄를 누를 때만 받음(자동 갱신 없음 → 학생이 많아도 서버 부담이 적음)
   load();
