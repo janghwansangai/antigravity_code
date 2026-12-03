@@ -43,7 +43,7 @@ import {
   setChangingGallery
 } from './share/galleryShare.js';
 import { backupModalHtml, finishStepHtml, whenText } from './finish/finish.js';
-import { bannerHtml, bannerKind, hideBanner, initPwa, installGuideHtml, installState, promptInstall } from './pwa/install.js';
+import { bannerHtml, bannerKind, hideBanner, initPwa, installGuideHtml, installState, iosStandaloneFirstRunNote, promptInstall } from './pwa/install.js';
 import { backupStore } from './state/backup.js';
 import { VIDEO_SIZES, DEFAULT_VIDEO_SIDE, canCompressVideo, compressVideo, renameForType } from './utils/videoCompress.js';
 import { mediaMime, totalMediaBytes, walkMedia } from './media/model.js';
@@ -869,8 +869,11 @@ function closeShare() {
     return;
   }
   const m = $('#share-modal');
+  const uploaded = Boolean(m.querySelector('.share-qr'));
   m.hidden = true;
   m.innerHTML = '';
+  // 방금 올렸다면 🌈 갤러리 카드에 ‘지난번에 올린 작품 QR’이 바로 보이게 다시 그림
+  if (uploaded && ui.step === 'finish') renderEditor();
 }
 
 async function afterPortfolioChanged(message) {
@@ -1924,6 +1927,8 @@ async function bootstrap() {
   backfillPhotoSizes();
   initPwa(onPwaChange);
   renderInstallBanner();
+  const iosNote = iosStandaloneFirstRunNote();
+  if (iosNote) toast(iosNote, { duration: 12000 });
 }
 
 bootstrap();

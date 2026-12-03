@@ -134,10 +134,10 @@
 
 ### 🐞 오류 신고 (다있쌤 오류 취합 센터)
 
-- 네 페이지(`index.html`·`gallery.html`·`guide.html`·`help.html`)의 `<head>`에 신고 위젯 스크립트가 한 번씩 들어 있습니다(`data-app="portpolio"`, `data-version="1.2.0"`). 화면 오른쪽 아래에 **🐞 오류 신고** 버튼이 생깁니다.
+- 네 페이지(`index.html`·`gallery.html`·`guide.html`·`help.html`)의 `<head>`에 신고 위젯 스크립트가 한 번씩 들어 있습니다(`data-app="portpolio"`, `data-version="1.3.0"`). 화면 오른쪽 아래에 **🐞 오류 신고** 버튼이 생깁니다.
 - 메뉴: 앱 **④ 완성! → ⚙️ 더 보기 → 🐞 오류 신고**, 갤러리 만들기 화면 아래쪽, 안내 페이지 아래쪽. 위젯이 막힌 학교망에서는 신고 페이지를 새 창으로 엽니다.
 - 화면이 바뀔 때 **화면 이름만** 알려 줍니다(예: `학생앱 ② 활동 편집`, `갤러리 작품 보기`). 이름·작품 내용 같은 개인정보는 보내지 않습니다. 코드: [`src/utils/bugReport.js`](./src/utils/bugReport.js)
-- 비밀 키는 쓰지 않습니다. 지금 버전은 **1.2.0**입니다. 버전을 올리면 네 HTML의 `data-version`, `src/utils/bugReport.js`의 `APP_VERSION`, `package.json`의 `version`을 함께 바꿉니다.
+- 비밀 키는 쓰지 않습니다. 지금 버전은 **1.3.0**입니다. 버전을 올리면 네 HTML의 `data-version`, `src/utils/bugReport.js`의 `APP_VERSION`, `package.json`의 `version`을 함께 바꿉니다.
 
 ### 배포 (Cloudflare · GitHub 연결)
 

@@ -94,6 +94,10 @@
 .pf-video .pf-video-poster { display: none; }
 .pf-video.is-still .pf-video-poster { display: block; }
 .pf-video.is-still::after { content: "▶"; position: absolute; left: 50%; top: calc(50% - 14px); transform: translate(-50%, -50%); width: 52px; height: 52px; border-radius: 50%; background: rgba(0, 0, 0, 0.55); color: #FFFFFF; font-size: 22px; line-height: 52px; text-align: center; pointer-events: none; }
+/* 압축을 푼 폴더의 동영상을 휴대폰에서 못 틀 때: 썸네일 + 파일 위치 안내 */
+.pf-video.is-broken video { display: none; }
+.pf-video.is-broken::after { display: none; }
+.pf-fig figcaption .pf-video-help { margin-top: 4px; font-weight: 700; opacity: 1; }
 /* 가로 N장 격자: 모든 칸이 같은 크기(마지막 줄도 같은 크기) */
 .pf-media.layout-grid { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .pf-media.layout-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -872,6 +876,7 @@ function attachPortfolioInteractions(root) {
     document.addEventListener('keydown', onKey);
   }
   apply();
+  watchVideos();
 
   function pf() {
     return root.querySelector('.pf');
@@ -921,6 +926,36 @@ function attachPortfolioInteractions(root) {
     st.slide = ((st.slide % list.length) + list.length) % list.length;
     list[st.slide].classList.add('is-current');
     if (count) count.textContent = st.slide + 1 + ' / ' + list.length;
+  }
+
+  // 압축을 푼 폴더의 동영상(assets/videos/…)은 휴대폰 '파일' 앱에서 연 페이지에서
+  // 못 트는 경우가 있어요. 그때는 썸네일을 보여 주고 파일 위치를 알려 줍니다.
+  function watchVideos() {
+    Array.prototype.forEach.call(root.querySelectorAll('video[src]'), function (v) {
+      var src = v.getAttribute('src') || '';
+      if (v.__pfWatch || /^(blob|data|https?):/i.test(src)) return;
+      v.__pfWatch = true;
+      if (v.error || v.networkState === 3) videoBroken(v);
+      else v.addEventListener('error', function () { videoBroken(v); });
+    });
+  }
+
+  function videoBroken(v) {
+    var fig = v.closest('.pf-video');
+    if (!fig || fig.classList.contains('is-broken')) return;
+    fig.classList.add('is-still', 'is-broken');
+    var src = v.getAttribute('src') || '';
+    var name = src.split('/').pop();
+    var folder = src.split('/').slice(0, -1).join(' → ');
+    var note = document.createElement('small');
+    note.className = 'pf-video-help';
+    note.textContent = '📂 여기서는 동영상이 바로 안 열려요. 압축을 푼 폴더에서 ' + (folder ? '‘' + folder + '’ 폴더의 ' : '') + '‘' + name + '’ 파일을 눌러 보세요.';
+    var cap = fig.querySelector('figcaption');
+    if (!cap) {
+      cap = document.createElement('figcaption');
+      fig.appendChild(cap);
+    }
+    cap.appendChild(note);
   }
 
   function onClick(e) {

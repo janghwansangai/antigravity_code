@@ -185,9 +185,25 @@ export function installGuideHtml() {
         ['⋮', '없으면 메뉴에서', '크롬 ⋮ → 전송·저장·공유 → 앱으로 설치 / 엣지 ⋯ → 앱'],
         ['✅', '‘설치’ 누르기', '바탕화면·시작 메뉴에 🌱 아이콘이 생겨요']
       ])}
+      <p class="pane-hint small">🍎 맥 사파리는 위쪽 메뉴 <b>파일 → Dock에 추가</b>를 눌러요.</p>
       <p class="pane-hint small">설치해도 지금 브라우저에 저장된 포트폴리오를 그대로 써요. 여러 학생이 함께 쓰는 학교 컴퓨터에서는 설치하지 않아도 돼요.</p>`;
   }
   return `<div class="modal-card install-card" role="dialog" aria-modal="true" aria-labelledby="install-title">${body}</div>`;
+}
+
+/**
+ * 아이폰·아이패드 홈 화면 앱을 처음 열었을 때 한 번만: 사파리와 저장 공간이 따로라는 안내
+ * (사파리에서 만들던 포트폴리오가 ‘사라진’ 것처럼 보여 놀라지 않게) → 안내 문장 또는 ''
+ */
+export function iosStandaloneFirstRunNote() {
+  if (!pwaEnabled() || !isIOS() || !isStandalone()) return '';
+  try {
+    if (localStorage.getItem('pwa:ios-note-shown')) return '';
+    localStorage.setItem('pwa:ios-note-shown', String(Date.now()));
+  } catch {
+    return '';
+  }
+  return '📲 홈 화면 앱은 사파리와 저장 공간이 따로예요. 사파리에서 만들던 포트폴리오는 사파리에 그대로 있어요. 옮기려면 사파리에서 💾 프로젝트 파일로 저장 → 여기서 📂 프로젝트 파일 열기!';
 }
 
 /**

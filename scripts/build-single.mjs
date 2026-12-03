@@ -57,7 +57,7 @@ html = html
   .replace(/\s*<link rel="manifest"[^>]*>/, '')
   .replace(/\s*<link rel="apple-touch-icon"[^>]*>/, '')
   .replace(/\s*<meta name="(theme-color|apple-mobile-web-app-title|mobile-web-app-capable)"[^>]*>/g, '');
-if (/rel="manifest"|apple-touch-icon/.test(html)) throw new Error('단일 파일 버전에 manifest가 남아 있습니다');
+if (/<link[^>]+rel="(manifest|apple-touch-icon)"/.test(html)) throw new Error('단일 파일 버전에 manifest가 남아 있습니다');
 
 html = html.replace(
   '<head>',
