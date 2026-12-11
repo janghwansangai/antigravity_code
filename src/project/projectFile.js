@@ -5,17 +5,30 @@
  *   project.json     글·설정 + 각 미디어의 파일 위치(file)
  *   media/<id>.<ext> 사진·동영상·PDF·쪽 그림·썸네일 원본
  *
- * - 크롬·엣지(컴퓨터)에서는 처음 고른 파일 위치를 기억해 다음부터 '저장'만 누르면 같은 파일에 덮어씁니다.
+ * - 크롬·엣지·웨일(컴퓨터)에서는 저장한(또는 📂 열기로 연) 파일 위치를 기억해(fileLink.js),
+ *   그다음부터 고친 내용이 그 파일에 저절로 저장됩니다. 브라우저를 껐다 켜도 이어집니다.
  *   다른 브라우저에서는 '내려받기' 폴더에 저장됩니다.
  * - 예전 버전의 작업 백업(.json)도 그대로 열 수 있습니다.
  */
 import JSZip from 'jszip';
 import { walkMedia, stripState } from '../media/model.js';
 import { dataUrlToBlob, safeFileName, triggerBlobDownload } from '../utils/files.js';
+import {
+  askPermission,
+  checkBeforeWrite,
+  fileOpenSupported,
+  fileSaveSupported,
+  getLink,
+  linkHandle,
+  markNotGranted,
+  noteFileTime,
+  setLink
+} from './fileLink.js';
 
 export const PROJECT_EXT = '.portfolio';
 const FORMAT = 'student-portfolio-project';
-const handles = new Map(); // 포트폴리오 id → 저장 파일 위치(이번 창에서만 기억)
+const PICKER_ID = 'portfolio-project'; // 저장·열기 창이 지난번에 쓴 폴더(USB 등)에서 열리게
+const PICKER_TYPES = [{ description: '포트폴리오 프로젝트 파일', accept: { 'application/zip': [PROJECT_EXT] } }];
 
 const EXT_BY_MIME = {
   'image/jpeg': 'jpg',
@@ -58,7 +71,11 @@ export function projectFileName(state) {
 }
 
 export function canSaveInPlace() {
-  return typeof window.showSaveFilePicker === 'function';
+  return fileSaveSupported();
+}
+
+export function canOpenInPlace() {
+  return fileOpenSupported();
 }
 
 async function writeZipToHandle(zip, handle, onProgress) {
@@ -86,47 +103,92 @@ async function writeZipToHandle(zip, handle, onProgress) {
   }
 }
 
+function writeErrorReason(err) {
+  const n = err?.name;
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'denied';
+  if (n === 'NotFoundError' || n === 'NotReadableError' || n === 'InvalidStateError') return 'missing';
+  return 'error';
+}
+
 /**
- * 프로젝트 파일 저장
- * @param {{ portfolioId, saveAs?: boolean, onProgress?: (percent)=>void, onlyInPlace?: boolean }} opts
- * @returns {Promise<{ name, inPlace } | null>} 사용자가 취소하면 null
+ * 기억해 둔 파일에 조용히 덮어쓰기(저절로 저장)
+ * @param {{ force?: boolean, onProgress?: (percent)=>void }} opts force: 다른 곳에서 고쳤어도 덮어씀(학생이 고른 경우만)
+ * @returns {Promise<{ ok: boolean, name?: string, reason?: 'denied'|'missing'|'changed'|'error', error?: Error }>}
  */
-export async function saveProjectFile(state, { portfolioId, saveAs = false, onProgress, onlyInPlace = false } = {}) {
-  // onlyInPlace: 이미 고른 파일에만 조용히 덮어씀(저절로 저장). 고른 파일이 없으면 아무것도 하지 않음
-  if (onlyInPlace && !handles.get(portfolioId)) return null;
-  const zip = buildProjectZip(state);
+export async function writeLinkedFile(state, portfolioId, { force = false, onProgress } = {}) {
+  const link = getLink(portfolioId);
+  if (!link) return { ok: false, reason: 'missing' };
+  if (!link.granted) return { ok: false, reason: 'denied', name: link.name };
+  if (!force) {
+    const problem = await checkBeforeWrite(portfolioId);
+    if (problem) return { ok: false, reason: problem, name: link.name };
+  }
+  try {
+    await writeZipToHandle(buildProjectZip(state), linkHandle(portfolioId), onProgress);
+  } catch (err) {
+    const reason = writeErrorReason(err);
+    if (reason === 'denied') markNotGranted(portfolioId);
+    return { ok: false, reason, name: link.name, error: err };
+  }
+  await noteFileTime(portfolioId, { wrote: true });
+  return { ok: true, name: link.name };
+}
+
+/**
+ * 프로젝트 파일 저장 (학생이 버튼을 눌렀을 때)
+ *  - 기억해 둔 파일이 있으면 그 파일에(허락이 풀렸으면 다시 허락받고) 덮어씀
+ *  - 파일이 없어졌거나(USB를 뺌) 처음이면 저장할 곳을 고름 → 그 뒤로 저절로 저장
+ * @param {{ portfolioId, saveAs?: boolean, force?: boolean, ask?: boolean, onProgress?: (percent)=>void }} opts
+ *   ask: 허락이 풀린 파일이면 여기서 다시 허락받음(false: 부르는 쪽에서 이미 물어봄)
+ * @returns {Promise<{ name, inPlace, conflict? } | null>} 사용자가 취소하면 null.
+ *   conflict: 그 파일이 다른 곳에서 더 나중에 고쳐져 덮어쓰지 않았음(force로 다시 부르면 덮어씀)
+ */
+export async function saveProjectFile(state, { portfolioId, saveAs = false, force = false, ask = true, onProgress } = {}) {
   if (canSaveInPlace()) {
-    let handle = !saveAs && handles.get(portfolioId);
-    if (!handle) {
-      try {
-        handle = await window.showSaveFilePicker({
-          suggestedName: projectFileName(state),
-          types: [{ description: '포트폴리오 프로젝트 파일', accept: { 'application/zip': [PROJECT_EXT] } }]
-        });
-      } catch (err) {
-        if (err?.name === 'AbortError') return null;
-        handle = null; // 지원하지만 막힌 경우(iframe 등) → 내려받기로
-      }
+    const link = getLink(portfolioId);
+    if (link && !saveAs && (link.granted || (ask && (await askPermission(portfolioId))))) {
+      const r = await writeLinkedFile(state, portfolioId, { force, onProgress });
+      if (r.ok) return { name: r.name, inPlace: true };
+      if (r.reason === 'changed') return { name: r.name, inPlace: true, conflict: true };
+      // 파일을 찾을 수 없거나 쓸 수 없으면 → 저장할 곳을 새로 고름
+    }
+    let handle = null;
+    try {
+      handle = await window.showSaveFilePicker({ id: PICKER_ID, suggestedName: projectFileName(state), types: PICKER_TYPES });
+    } catch (err) {
+      if (err?.name === 'AbortError') return null;
+      handle = null; // 지원하지만 막힌 경우(iframe 등) → 내려받기로
     }
     if (handle) {
-      await writeZipToHandle(zip, handle, onProgress);
-      handles.set(portfolioId, handle);
+      await writeZipToHandle(buildProjectZip(state), handle, onProgress);
+      await setLink(portfolioId, handle, { granted: true, source: 'saved' });
+      await noteFileTime(portfolioId, { wrote: true });
       return { name: handle.name, inPlace: true };
     }
   }
-  const blob = await zip.generateAsync({ type: 'blob', streamFiles: true }, (m) => onProgress?.(m.percent));
+  const blob = await buildProjectZip(state).generateAsync({ type: 'blob', streamFiles: true }, (m) => onProgress?.(m.percent));
   const name = projectFileName(state);
   triggerBlobDownload(blob, name);
   return { name, inPlace: false };
 }
 
-/** 이 포트폴리오를 저장했던 파일 이름(있으면) */
-export function savedFileName(portfolioId) {
-  return handles.get(portfolioId)?.name || '';
-}
-
-export function forgetSavedFile(portfolioId) {
-  handles.delete(portfolioId);
+/**
+ * 📂 열기 창으로 프로젝트 파일 고르기(파일 위치까지 받아 와서, 연 파일에 그대로 저절로 저장할 수 있게)
+ * @returns {Promise<{ file: File, handle } | null | 'fallback'>} 취소하면 null, 창을 못 열면 'fallback'(파일 고르기 칸 사용)
+ */
+export async function pickProjectFile() {
+  try {
+    const [handle] = await window.showOpenFilePicker({
+      id: PICKER_ID,
+      multiple: false,
+      types: [{ description: '포트폴리오 프로젝트 파일', accept: { 'application/zip': [PROJECT_EXT], 'application/json': ['.json'] } }]
+    });
+    if (!handle) return null;
+    return { handle, file: await handle.getFile() };
+  } catch (err) {
+    if (err?.name === 'AbortError') return null;
+    return 'fallback';
+  }
 }
 
 /**
