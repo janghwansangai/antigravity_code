@@ -47,7 +47,8 @@ import { bannerHtml, bannerKind, hideBanner, initPwa, installGuideHtml, installS
 import { backupStore } from './state/backup.js';
 import { VIDEO_SIZES, DEFAULT_VIDEO_SIDE, canCompressVideo, compressVideo, renameForType } from './utils/videoCompress.js';
 import { mediaMime, totalMediaBytes, walkMedia } from './media/model.js';
-import { PROJECT_EXT, canSaveInPlace, forgetSavedFile, readProjectFile, saveProjectFile, savedFileName } from './project/projectFile.js';
+import { PROJECT_EXT, canOpenInPlace, canSaveInPlace, pickProjectFile, readProjectFile, saveProjectFile, writeLinkedFile } from './project/projectFile.js';
+import { askPermission, getLink, noteFileTime, readLinkedFile, removeLink, restoreLinks, setLink } from './project/fileLink.js';
 
 const app = document.getElementById('app');
 const $ = (sel) => app.querySelector(sel);
@@ -173,6 +174,7 @@ function renderShell() {
       <button type="button" class="who-btn" data-action="open-switcher" id="who-btn" title="다른 친구의 포트폴리오로 바꾸기"></button>
       <div class="header-right">
         <span class="save-status" id="save-status" role="status" aria-live="polite"></span>
+        <button type="button" class="file-chip" id="file-chip" data-action="file-chip" hidden></button>
         ${
           location.protocol === 'file:'
             ? '' // 파일 하나짜리(오프라인) 버전에는 도움말 페이지가 함께 없음
@@ -185,6 +187,7 @@ function renderShell() {
       ⚠️ 다른 창(탭)에서도 이 포트폴리오를 고치고 있어요. 내용이 섞이지 않도록 한 창에서만 작업해 주세요.
       <button type="button" class="btn btn-sm btn-ghost" data-action="hide-conflict">알겠어요</button>
     </div>
+    <div class="file-banner" id="file-banner" role="region" aria-label="내 컴퓨터 파일에 저장" hidden></div>
     <div class="install-banner" id="install-banner" role="region" aria-label="앱으로 설치" hidden></div>
 
     <div class="workspace">
@@ -615,11 +618,10 @@ function finishHtml() {
     open: ui.finishOpen,
     gallery: { connected: isGalleryConnected(), html: () => galleryGoalHtml(pid) },
     save: {
-      fileName: savedFileName(pid),
+      file: fileStatus(pid),
       canSaveInPlace: canSaveInPlace(),
-      projectExt: PROJECT_EXT,
-      fileAutoAt: fileAuto.pid === pid ? fileAuto.lastAt : 0,
-      fileAutoError: fileAuto.pid === pid ? fileAuto.error : ''
+      canOpenInPlace: canOpenInPlace(),
+      projectExt: PROJECT_EXT
     },
     backup: { available: backupStore.available(), count: backupCount, lastAt: backupStore.lastBackupAt(pid) },
     storage: { canCompressVideo: canCompressVideo() },
@@ -886,6 +888,7 @@ async function afterPortfolioChanged(message) {
   backfillPhotoSizes();
   backupCount = 0;
   refreshBackupCount();
+  renderFileUi();
   if (message) toast(message);
 }
 
@@ -1382,78 +1385,347 @@ async function updateStorageInfo() {
   }`;
 }
 
-/* ---------- 프로젝트 파일 ---------- */
+/* ---------- 💾 내 컴퓨터 파일에 저절로 저장 ---------- */
 /*
- * 파일에도 저절로 저장(크롬·엣지 컴퓨터): ‘프로젝트 파일로 저장’으로 한 번 고른 파일에,
- * 고친 내용이 있으면 3분마다 조용히 덮어씁니다. 다 쓰기 전에는 원래 파일이 그대로라 안전합니다.
+ * 크롬·엣지·웨일(컴퓨터): 저장할 곳을 한 번 고르면(또는 📂 열기로 연 파일에 허락하면), 고친 내용을
+ *   처음 고친 뒤 5초 안에, 그다음부터는 1분마다(파일이 커서 쓰는 데 오래 걸리면 그 5배 간격) ·
+ *   다른 창으로 넘어갈 때 · 다른 포트폴리오로 바꾸기 전에
+ *   그 파일에 조용히 덮어씁니다. 다 쓰기 전에는 원래 파일이 그대로라 안전합니다(쓰다가 창을 닫아도 원래 파일은 멀쩡).
+ * - 파일 위치는 따로 기억(project/fileLink.js) → 브라우저를 다시 열면 ‘계속 저장하기’ 한 번으로 이어짐.
+ * - 그 파일이 다른 곳(집 컴퓨터 등)에서 더 나중에 고쳐졌으면 덮어쓰지 않고 멈춘 뒤 물어봅니다.
+ * - 비우기·예시 불러오기를 하면 그 파일과의 연결을 끊어, 컴퓨터에 있는 파일 내용은 그대로 둡니다.
  */
-const FILE_AUTO_MS = 3 * 60 * 1000;
-const fileAuto = { pid: '', lastAt: 0, error: '', dirty: new Set(), timer: null };
+const FILE_AUTO_MS = 60 * 1000;
+const FILE_FIRST_MS = 5 * 1000;
+const FILE_COST_RATIO = 5; // 한 번 쓰는 데 걸린 시간의 5배는 쉬기(동영상이 많고 USB가 느려도 컴퓨터가 계속 바쁘지 않게)
+const OFFER_HIDE_MS = 24 * 60 * 60 * 1000; // 제안 띠에서 ‘나중에’를 누르면 하루 동안 다시 묻지 않음
+const fileAuto = {
+  lastAt: new Map(), // 포트폴리오 id → 이번 창에서 마지막으로 파일에 쓴 시각
+  problem: new Map(), // 포트폴리오 id → 'changed' | 'missing' | 'error'
+  dirty: new Set(), // 파일에 아직 안 쓴 고친 내용이 있는 포트폴리오
+  timer: null,
+  writing: '',
+  cost: 0, // 지난번에 파일에 쓰는 데 걸린 시간(ms)
+  hidden: new Set() // 이번 창에서 닫은 띠('id:종류')
+};
 let fileQueue = Promise.resolve();
+let fileUiCache = { chip: null, banner: null };
+
+/** 화면에 보여 줄 파일 저장 상태 */
+function fileStatus(pid = store.getPortfolioId()) {
+  if (!canSaveInPlace()) return { kind: 'unsupported' };
+  const link = getLink(pid);
+  if (!link) return { kind: 'off' };
+  const base = { name: link.name, lastAt: fileAuto.lastAt.get(pid) || link.writtenAt || 0 };
+  if (!link.granted) return { ...base, kind: link.source === 'opened' && !link.writtenAt ? 'opened' : 'paused' };
+  const problem = fileAuto.problem.get(pid);
+  if (problem) return { ...base, kind: problem };
+  if (fileAuto.writing === pid) return { ...base, kind: 'writing' };
+  if (fileAuto.dirty.has(pid)) return { ...base, kind: 'waiting' };
+  return { ...base, kind: 'saved' };
+}
+
+const FILE_CHIP = {
+  off: ['off', '💾', '내 컴퓨터에 자동 저장', () => '저장할 곳(USB 추천)을 한 번 고르면, 고칠 때마다 그 파일에 저절로 저장돼요.'],
+  paused: ['warn', '📁', '파일 저장 다시 켜기', (s) => `‘${s.name}’ 파일에 저절로 저장하던 것이 멈춰 있어요. 누르면 다시 이어서 저장해요.`],
+  opened: ['warn', '📁', '연 파일에 저장 켜기', (s) => `방금 연 ‘${s.name}’ 파일에 고친 내용을 저절로 저장하려면 눌러요.`],
+  changed: ['warn', '⚠️', '파일이 다른 곳에서 바뀜', (s) => `‘${s.name}’ 파일이 다른 곳에서 더 나중에 고쳐져 저장을 멈췄어요.`],
+  missing: ['warn', '⚠️', '파일에 저장 못 함', (s) => `‘${s.name}’ 파일을 찾을 수 없어요. USB를 다시 꽂고 눌러 주세요.`],
+  error: ['warn', '⚠️', '파일에 저장 못 함', (s) => `‘${s.name}’ 파일에 쓰지 못했어요. 눌러서 다시 저장해 주세요.`],
+  writing: ['ok', '📁', '파일에 저장 중…', (s) => `‘${s.name}’ 파일에 저장하고 있어요.`],
+  waiting: ['ok', '📁', '파일에 곧 저장', (s) => `고친 내용을 곧 ‘${s.name}’ 파일에 저장해요. 누르면 지금 바로 저장해요.`],
+  saved: ['ok', '📁', '파일에도 저장됨', (s) => `‘${s.name}’ 파일에 저절로 저장되고 있어요${s.lastAt ? ` · 마지막 ${whenText(s.lastAt)}` : ''}. 누르면 지금 바로 저장해요.`]
+};
+
+function offerHiddenKey(pid) {
+  return `file:offer-hidden:${pid}`;
+}
+
+function shouldOfferFileSave(pid) {
+  const state = store.getState();
+  if (state.isSample || !(state.works.length || state.profile.studentName)) return false;
+  try {
+    return Date.now() - Number(localStorage.getItem(offerHiddenKey(pid)) || 0) > OFFER_HIDE_MS;
+  } catch {
+    return true;
+  }
+}
+
+function fileBannerHtml(st, pid) {
+  if (fileAuto.hidden.has(`${pid}:${st.kind}`)) return '';
+  const name = esc(st.name || '');
+  const btn = (action, label, primary = false) =>
+    `<button type="button" class="btn btn-sm ${primary ? 'btn-primary' : 'btn-ghost'}" data-action="${action}">${label}</button>`;
+  const banner = (tone, icon, title, desc, buttons, close = 'file-banner-close', closeLabel = '닫기') => `
+    <span class="ib-icon" aria-hidden="true">${icon}</span>
+    <span class="ib-text"><b>${title}</b><small>${desc}</small></span>
+    <span class="fb-actions">${buttons.join('')}</span>
+    ${close ? `<button type="button" class="ib-close" data-action="${close}" aria-label="${closeLabel}" title="${closeLabel}">✕</button>` : ''}
+    <!--${tone}-->`;
+  switch (st.kind) {
+    case 'off':
+      if (!shouldOfferFileSave(pid)) return '';
+      return banner(
+        'info',
+        '💾',
+        '내 컴퓨터에도 저절로 저장할까요?',
+        '저장할 곳을 <b>한 번만</b> 고르면, 고칠 때마다 그 파일에 저장돼요. 학교 컴퓨터라면 <b>USB</b>에 저장하세요.',
+        [btn('file-chip', '📁 저장할 곳 고르기', true)],
+        'file-offer-later',
+        '나중에'
+      );
+    case 'paused':
+      return banner('warn', '📁', `‘${name}’ 파일에 이어서 저절로 저장할까요?`, '브라우저를 다시 열면 한 번 더 허락해야 해요.', [btn('file-resume', '계속 저장하기', true)]);
+    case 'opened':
+      return banner('info', '📂', `방금 연 ‘${name}’ 파일에 고친 내용을 저절로 저장할까요?`, '허락하면 고칠 때마다 이 파일에 저장돼요.', [btn('file-resume', '이 파일에 저장하기', true), btn('file-unlink', '아니요')], '');
+    case 'changed':
+      return banner(
+        'warn',
+        '⚠️',
+        `‘${name}’ 파일이 다른 곳에서 더 나중에 고쳐졌어요`,
+        '집이나 다른 컴퓨터에서 고쳤나요? 그 내용을 지우지 않도록 <b>저장을 멈췄어요</b>.',
+        [btn('file-load-newer', '📂 그 파일 내용 열기', true), btn('file-overwrite', '지금 화면으로 덮어쓰기')],
+        ''
+      );
+    case 'missing':
+      return banner('warn', '⚠️', `‘${name}’ 파일에 저장하지 못했어요`, 'USB를 뺐다면 다시 꽂고 눌러 주세요. 안 되면 저장할 곳을 새로 골라요.', [btn('file-chip', '다시 저장하기', true)]);
+    case 'error':
+      return banner('warn', '⚠️', `‘${name}’ 파일에 저장하지 못했어요`, '저장 공간이 부족하거나 파일을 쓸 수 없어요. 눌러서 다시 저장해 주세요.', [btn('file-chip', '다시 저장하기', true)]);
+    default:
+      return '';
+  }
+}
+
+/** 위쪽 📁 단추와 노란 띠를 지금 상태로 */
+function renderFileUi() {
+  const chip = $('#file-chip');
+  const bannerEl = $('#file-banner');
+  if (!chip || !bannerEl) return;
+  const pid = store.getPortfolioId();
+  const st = fileStatus(pid);
+  const def = FILE_CHIP[st.kind];
+  const chipKey = def ? `${st.kind}|${st.name}|${whenText(st.lastAt)}` : '';
+  if (fileUiCache.chip !== chipKey) {
+    fileUiCache.chip = chipKey;
+    chip.hidden = !def;
+    if (def) {
+      const [tone, icon, text, tip] = def;
+      chip.className = `file-chip is-${tone}`;
+      chip.title = tip(st);
+      chip.innerHTML = `<span class="file-chip-icon" aria-hidden="true">${icon}</span><span class="file-chip-text">${text}</span>`;
+      chip.setAttribute('aria-label', `${text}. ${tip(st)}`);
+    }
+  }
+  const html = def ? fileBannerHtml(st, pid) : '';
+  if (fileUiCache.banner !== html) {
+    fileUiCache.banner = html;
+    bannerEl.innerHTML = html;
+    bannerEl.hidden = !html;
+    bannerEl.classList.toggle('is-warn', html.includes('<!--warn-->'));
+  }
+}
+
+function refreshContinueCard() {
+  if (ui.step === 'finish' && ui.finishOpen === 'continue') renderEditor();
+}
 
 function markFileSaved(pid) {
-  fileAuto.pid = pid;
-  fileAuto.lastAt = Date.now();
-  fileAuto.error = '';
+  fileAuto.lastAt.set(pid, Date.now());
+  fileAuto.problem.delete(pid);
   fileAuto.dirty.delete(pid);
 }
 
-function onSaveStatusForFile(status) {
-  const pid = store.getPortfolioId();
-  if (status === 'saving') fileAuto.dirty.add(pid);
-  if (status !== 'saved' || !savedFileName(pid) || !fileAuto.dirty.has(pid) || fileAuto.timer) return;
-  const wait = Math.max(0, (fileAuto.pid === pid ? fileAuto.lastAt : 0) + FILE_AUTO_MS - Date.now());
+function scheduleFileSave(pid) {
+  if (fileAuto.timer || !getLink(pid)?.granted || fileAuto.problem.get(pid) === 'changed') return;
+  const last = fileAuto.lastAt.get(pid) || 0;
+  const every = Math.max(FILE_AUTO_MS, fileAuto.cost * FILE_COST_RATIO);
+  const wait = Math.max(FILE_FIRST_MS, last + every - Date.now());
   fileAuto.timer = setTimeout(() => {
     fileAuto.timer = null;
     autoSaveFile(pid);
   }, wait);
 }
 
-function autoSaveFile(pid) {
+function onSaveStatusForFile(status) {
+  const pid = store.getPortfolioId();
+  if (status === 'saving' && !fileAuto.dirty.has(pid)) fileAuto.dirty.add(pid);
+  if (status === 'saved' && fileAuto.dirty.has(pid)) scheduleFileSave(pid);
+  renderFileUi();
+}
+
+/** 기억해 둔 파일에 조용히 저장 (force: 다른 곳에서 고쳤어도 덮어씀 — 학생이 고른 경우만) */
+function autoSaveFile(pid, { force = false } = {}) {
   fileQueue = fileQueue.then(async () => {
-    if (pid !== store.getPortfolioId() || !savedFileName(pid) || !fileAuto.dirty.has(pid)) return;
+    if (pid !== store.getPortfolioId() || !getLink(pid)?.granted) return;
+    if (!force && (!fileAuto.dirty.has(pid) || fileAuto.problem.get(pid) === 'changed')) return;
     if (ui.uploading > 0) {
-      onSaveStatusForFile('saved'); // 올리는 중이면 조금 뒤에 다시
+      scheduleFileSave(pid); // 올리는 중이면 조금 뒤에 다시
       return;
     }
     await store.flush();
+    fileAuto.dirty.delete(pid); // 쓰는 동안 또 고치면 다시 표시됨
+    fileAuto.writing = pid;
+    renderFileUi();
+    const started = Date.now();
+    let r;
     try {
-      const r = await saveProjectFile(store.getState(), { portfolioId: pid, onlyInPlace: true });
-      if (r) markFileSaved(pid);
+      r = await writeLinkedFile(store.getState(), pid, { force });
     } catch (err) {
-      console.warn('파일에 저절로 저장하지 못함:', err);
-      fileAuto.pid = pid;
-      fileAuto.error = String(err?.name || err);
-      forgetSavedFile(pid); // 다음에 ‘저장’을 누르면 저장할 곳을 다시 고름
+      r = { ok: false, reason: 'error', error: err };
     }
-    if (ui.step === 'finish' && ui.finishOpen === 'continue') renderEditor();
+    if (r.ok) fileAuto.cost = Date.now() - started;
+    fileAuto.writing = '';
+    if (r.ok) markFileSaved(pid);
+    else {
+      fileAuto.dirty.add(pid);
+      if (r.reason !== 'denied') fileAuto.problem.set(pid, r.reason);
+      if (r.error) console.warn('파일에 저절로 저장하지 못함:', r.error);
+    }
+    renderFileUi();
+    refreshContinueCard();
   });
   return fileQueue;
 }
 
+/** 다른 포트폴리오로 바꾸거나 지우기 전에: 고친 내용을 파일에 마저 저장 */
+async function flushFileSave() {
+  const pid = store.getPortfolioId();
+  clearTimeout(fileAuto.timer);
+  fileAuto.timer = null;
+  if (fileAuto.dirty.has(pid) && getLink(pid)?.granted) await autoSaveFile(pid);
+  else await fileQueue;
+}
+
+/** 이 포트폴리오 내용을 통째로 바꾸기 전에(비우기·예시): 파일과의 연결을 끊어 컴퓨터의 파일은 그대로 둠 */
+async function detachFileBeforeReplace() {
+  const pid = store.getPortfolioId();
+  const link = getLink(pid);
+  if (!link) return '';
+  await flushFileSave();
+  await removeLink(pid);
+  fileAuto.problem.delete(pid);
+  return ` (컴퓨터에 저장한 ‘${link.name}’ 파일은 그대로 있어요)`;
+}
+
+/** ‘계속 저장하기’ — 버튼을 누른 그 순간에 허락을 받아야 해요(기다렸다 물으면 브라우저가 막음) */
+async function resumeFileSave() {
+  const pid = store.getPortfolioId();
+  const link = getLink(pid);
+  if (!link) return;
+  const ok = await askPermission(pid);
+  if (!ok) {
+    toast('허락하지 않아서 파일에는 저장하지 않아요. (이 브라우저에는 그대로 저절로 저장돼요)', { duration: 6000 });
+    renderFileUi();
+    return;
+  }
+  fileAuto.problem.delete(pid);
+  // 꺼져 있던 동안 고친 내용이 있으면 바로 저장
+  const updatedAt = store.listPortfolios().find((p) => p.id === pid)?.updatedAt || 0;
+  if (link.writtenAt && updatedAt > link.writtenAt + 2000) fileAuto.dirty.add(pid);
+  toast(`📁 이제 ‘${link.name}’ 파일에 저절로 저장돼요.`, { duration: 4000 });
+  renderFileUi();
+  refreshContinueCard();
+  if (fileAuto.dirty.has(pid)) await autoSaveFile(pid);
+}
+
+async function unlinkFileSave() {
+  const pid = store.getPortfolioId();
+  const link = getLink(pid);
+  if (!link) return;
+  await fileQueue;
+  await removeLink(pid);
+  fileAuto.problem.delete(pid);
+  toast(`🔌 이제 ‘${link.name}’ 파일에는 저장하지 않아요. (파일은 컴퓨터에 그대로 있어요)`, { duration: 5000 });
+  renderFileUi();
+  refreshContinueCard();
+}
+
+/** 다른 곳에서 더 나중에 고친 파일 내용으로 이 포트폴리오를 바꿈(바꾸기 전 모습은 자동 백업에 남음) */
+async function loadNewerFile() {
+  const pid = store.getPortfolioId();
+  const link = getLink(pid);
+  if (!link) return;
+  try {
+    toast('파일 여는 중…', { sticky: true });
+    const file = await readLinkedFile(pid);
+    const data = await readProjectFile(file);
+    if (!store.importState(data)) throw new Error('not a project');
+    await noteFileTime(pid, { fileTime: file.lastModified });
+    fileAuto.problem.delete(pid);
+    fileAuto.dirty.delete(pid);
+    await afterPortfolioChanged(`📂 ‘${link.name}’ 파일의 내용으로 바꿨어요. 바꾸기 전 모습은 ⏪ 예전 모습으로 되돌리기에 있어요.`);
+  } catch (err) {
+    console.error(err);
+    fileAuto.problem.set(pid, 'missing');
+    renderFileUi();
+    toast('파일을 열지 못했어요. USB가 꽂혀 있는지 확인해 주세요.', { duration: 6000 });
+  }
+}
+
+async function overwriteChangedFile() {
+  const pid = store.getPortfolioId();
+  const link = getLink(pid);
+  if (!link) return;
+  if (!confirm(`‘${link.name}’ 파일을 지금 화면 내용으로 덮어쓸까요?\n다른 곳에서 고친 내용은 그 파일에서 사라져요.`)) return;
+  fileAuto.problem.delete(pid);
+  await autoSaveFile(pid, { force: true });
+  if (!fileAuto.problem.has(pid)) toast(`💾 ‘${link.name}’에 지금 화면 내용을 저장했어요.`, { duration: 4000 });
+}
+
+function hideOfferBanner() {
+  try {
+    localStorage.setItem(offerHiddenKey(store.getPortfolioId()), String(Date.now()));
+  } catch {
+    fileAuto.hidden.add(`${store.getPortfolioId()}:off`);
+  }
+  renderFileUi();
+  toast('언제든 위쪽 💾 단추나 ④ 완성! → 💾 다음에 이어서 하기에서 켤 수 있어요.', { duration: 5000 });
+}
+
+/** 위쪽 📁 단추: 꺼져 있으면 저장할 곳 고르기, 멈춰 있으면 다시 켜기, 켜져 있으면 지금 바로 저장 */
+async function fileChipClick(button) {
+  const st = fileStatus();
+  if (st.kind === 'paused' || st.kind === 'opened') return resumeFileSave();
+  return saveProject(button, false);
+}
+
 async function saveProject(button, saveAs = false) {
+  const pid = store.getPortfolioId();
+  // 허락이 풀린 파일이면 버튼을 누른 바로 그때 다시 허락받음
+  const link = getLink(pid);
+  if (link && !link.granted && !saveAs) await askPermission(pid);
+  clearTimeout(fileAuto.timer);
+  fileAuto.timer = null;
   await store.flush();
   await fileQueue; // 저절로 저장하는 중이면 끝난 뒤에
   await runExport(button, '저장하는 중…', async () => {
-    const r = await saveProjectFile(store.getState(), {
-      portfolioId: store.getPortfolioId(),
-      saveAs,
-      onProgress: (pct) => toast(`프로젝트 파일 만드는 중… ${Math.round(pct)}%`, { sticky: true })
-    });
+    const onProgress = (pct) => toast(`프로젝트 파일 만드는 중… ${Math.round(pct)}%`, { sticky: true });
+    let r = await saveProjectFile(store.getState(), { portfolioId: pid, saveAs, ask: false, onProgress });
+    if (r?.conflict) {
+      $('#toast').classList.remove('show');
+      if (!confirm(`‘${r.name}’ 파일이 다른 곳(집 컴퓨터 등)에서 더 나중에 고쳐졌어요.\n지금 화면 내용으로 덮어쓸까요?\n\n(취소하면 덮어쓰지 않아요. 위쪽 띠의 ‘그 파일 내용 열기’로 그 내용을 볼 수 있어요)`)) {
+        fileAuto.problem.set(pid, 'changed');
+        renderFileUi();
+        return;
+      }
+      r = await saveProjectFile(store.getState(), { portfolioId: pid, force: true, ask: false, onProgress });
+    }
     if (!r) {
       $('#toast').classList.remove('show');
       return;
     }
-    if (r.inPlace) markFileSaved(store.getPortfolioId());
+    if (r.inPlace) markFileSaved(pid);
     toast(
       r.inPlace ? `💾 ‘${r.name}’에 저장했어요. 이제 고칠 때마다 이 파일에도 저절로 저장돼요.` : `💾 ‘${r.name}’ 파일을 내려받았어요. 잘 보관하세요!`,
       { duration: 5000 }
     );
+    renderFileUi();
     if (ui.step === 'finish') renderEditor();
   });
 }
 
-async function openProject(file) {
+/** 📂 프로젝트 파일 열기 (handle이 있으면 그 파일에 그대로 저절로 저장할 수 있게 연결) */
+async function openProject(file, handle = null) {
   try {
     toast('프로젝트 파일 여는 중…', { sticky: true });
     const data = await readProjectFile(file);
@@ -1461,15 +1733,26 @@ async function openProject(file) {
       toast('포트폴리오 프로젝트 파일이 아니에요.');
       return;
     }
+    await flushFileSave();
     const state = store.getState();
     const replaceCurrent = state.isSample || (!state.works.length && !state.profile.studentName);
     if (replaceCurrent) store.importState(data);
     else await store.openAsNew(data);
+    const pid = store.getPortfolioId();
+    fileAuto.problem.delete(pid);
+    if (handle) await setLink(pid, handle, { source: 'opened', fileTime: file.lastModified });
+    else if (getLink(pid)) await removeLink(pid); // 다른 파일 내용으로 바뀌었으니 예전 파일에는 쓰지 않음
     await afterPortfolioChanged(`📂 ‘${data.profile.studentName || '이름 없음'}’ 포트폴리오를 열었어요. 이어서 편집하세요!`);
   } catch (err) {
     console.error(err);
     toast('파일을 열 수 없어요. 포트폴리오 프로젝트 파일(.portfolio)인지 확인해 주세요.', { duration: 6000 });
   }
+}
+
+async function openProjectWithPicker() {
+  const picked = await pickProjectFile();
+  if (picked === 'fallback') $('#project-file-input')?.click();
+  else if (picked) await openProject(picked.file, picked.handle);
 }
 
 function confirmDiscard(message) {
@@ -1631,6 +1914,31 @@ async function onClick(e) {
     case 'save-project-as':
       await saveProject(el, true);
       break;
+    case 'file-chip':
+      await fileChipClick(el);
+      break;
+    case 'file-resume':
+      await resumeFileSave();
+      break;
+    case 'file-unlink':
+      await unlinkFileSave();
+      break;
+    case 'file-load-newer':
+      await loadNewerFile();
+      break;
+    case 'file-overwrite':
+      await overwriteChangedFile();
+      break;
+    case 'file-offer-later':
+      hideOfferBanner();
+      break;
+    case 'file-banner-close':
+      fileAuto.hidden.add(`${store.getPortfolioId()}:${fileStatus().kind}`);
+      renderFileUi();
+      break;
+    case 'open-project':
+      await openProjectWithPicker();
+      break;
     case 'select-template':
       store.setTemplate(id);
       renderEditor();
@@ -1675,24 +1983,31 @@ async function onClick(e) {
       toast(opened ? '새 창에서 인쇄 창이 열려요. ‘PDF로 저장’을 고르세요.' : '인쇄 창에서 ‘PDF로 저장’을 고르세요.', { duration: 5000 });
       break;
     }
-    case 'load-sample':
+    case 'load-sample': {
       if (!confirmDiscard('예시를 불러오면 지금 포트폴리오 내용이 사라져요. 계속할까요?\n(필요하면 먼저 ‘프로젝트 파일 저장’을 하세요)')) return;
+      const kept = await detachFileBeforeReplace();
       store.loadSampleData();
       ui.editingId = null;
       setStep('works');
       schedulePreview();
-      toast('예시를 불러왔어요.');
+      renderFileUi();
+      toast(`예시를 불러왔어요.${kept}`, { duration: kept ? 5000 : 3000 });
       break;
-    case 'start-blank':
+    }
+    case 'start-blank': {
       // 예시 안내의 '내 포트폴리오 시작하기': 예시를 비우고 새로 시작
+      const kept = await detachFileBeforeReplace();
       store.resetBlankData();
-      await afterPortfolioChanged('✨ 새 포트폴리오를 시작해요! 이름부터 적어 볼까요?');
+      await afterPortfolioChanged(`✨ 새 포트폴리오를 시작해요! 이름부터 적어 볼까요?${kept}`);
       break;
-    case 'reset-current':
+    }
+    case 'reset-current': {
       if (!confirmDiscard('이 포트폴리오의 내용을 모두 지울까요?\n(필요하면 먼저 ‘프로젝트 파일 저장’을 하세요)')) return;
+      const kept = await detachFileBeforeReplace();
       store.resetBlankData();
-      await afterPortfolioChanged('포트폴리오를 비웠어요.');
+      await afterPortfolioChanged(`포트폴리오를 비웠어요.${kept}`);
       break;
+    }
     case 'dismiss-sample':
       store.dismissSampleNotice();
       renderEditor();
@@ -1734,10 +2049,12 @@ async function onClick(e) {
         closeSwitcher();
         return;
       }
+      await flushFileSave();
       if (await store.switchPortfolio(id)) await afterPortfolioChanged(`😊 ${store.getState().profile.studentName || '이름 없는'} 포트폴리오를 열었어요.`);
       else toast('포트폴리오를 열 수 없어요.');
       break;
     case 'new-portfolio':
+      await flushFileSave();
       await store.createPortfolio();
       await afterPortfolioChanged('✨ 새 포트폴리오를 만들었어요! 이름부터 적어 볼까요?');
       break;
@@ -1746,7 +2063,11 @@ async function onClick(e) {
       const name = target?.studentName || '이름 없음';
       if (!confirm(`‘${name}’ 포트폴리오를 이 컴퓨터에서 지울까요?\n(실수로 지웠다면 ‘🗑️ 지운 포트폴리오 되살리기’로 다시 살릴 수 있어요)`)) return;
       const wasCurrent = id === store.getPortfolioId();
+      if (wasCurrent) await flushFileSave(); // 컴퓨터의 파일에는 마지막 모습이 남게
       await store.deletePortfolio(id);
+      await removeLink(id);
+      fileAuto.problem.delete(id);
+      fileAuto.dirty.delete(id);
       if (wasCurrent) await afterPortfolioChanged(`‘${name}’ 포트폴리오를 지웠어요.`);
       else {
         await openSwitcher();
@@ -1888,7 +2209,17 @@ function bindEvents() {
   window.addEventListener('dragover', (e) => hasFiles(e) && e.preventDefault());
   window.addEventListener('drop', (e) => hasFiles(e) && e.preventDefault());
   window.addEventListener('pagehide', () => store.flush());
-  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && store.flush());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'hidden') return;
+    store.flush();
+    // 다른 창으로 넘어가거나 창을 닫을 때: 고친 내용을 파일에도 바로(다 못 써도 원래 파일은 그대로)
+    const pid = store.getPortfolioId();
+    if (fileAuto.dirty.has(pid) && getLink(pid)?.granted) {
+      clearTimeout(fileAuto.timer);
+      fileAuto.timer = null;
+      autoSaveFile(pid);
+    }
+  });
   // 사진을 올리는 도중 창을 닫으려 하면 한 번 더 물어봅니다.
   window.addEventListener('beforeunload', (e) => {
     if (ui.uploading > 0) {
@@ -1925,6 +2256,20 @@ async function bootstrap() {
   renderEditor();
   renderPreview();
   backfillPhotoSizes();
+  await restoreLinks();
+  {
+    // 지난번에 파일에 다 못 쓰고 닫았으면(브라우저 쪽이 더 새것) 이어서 저장
+    const pid = store.getPortfolioId();
+    const link = getLink(pid);
+    const updatedAt = store.listPortfolios().find((p) => p.id === pid)?.updatedAt || 0;
+    fileAuto.dirty.delete(pid); // 앱을 열 때 저장한 것은 고친 내용이 아님
+    if (link?.writtenAt && updatedAt > link.writtenAt + 2000) {
+      fileAuto.dirty.add(pid);
+      scheduleFileSave(pid); // 허락이 풀려 있으면 ‘계속 저장하기’를 누른 뒤에 저장
+    }
+  }
+  renderFileUi();
+  setInterval(renderFileUi, 30 * 1000); // ‘마지막 ○분 전’ 글자 새로
   initPwa(onPwaChange);
   renderInstallBanner();
   const iosNote = iosStandaloneFirstRunNote();

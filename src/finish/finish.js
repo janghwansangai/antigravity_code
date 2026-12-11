@@ -113,38 +113,59 @@ export function finishStepHtml(o) {
       ? `🕒 자동 백업 ${backup.count}개 · 마지막 ${esc(whenText(backup.lastAt))}`
       : '🕒 고치는 동안 5분마다 저절로 백업돼요'
     : '';
-  const fileLine = save.fileName
-    ? save.fileAutoError
-      ? `<li class="is-warn">⚠️ ‘${esc(save.fileName)}’ 파일에 저절로 저장하지 못했어요. 아래 ‘저장’을 한 번 눌러 주세요.</li>`
-      : `<li>📁 ‘${esc(save.fileName)}’ 파일에도 저절로 저장돼요${save.fileAutoAt ? ` · 마지막 ${esc(whenText(save.fileAutoAt))}` : ''}</li>`
-    : '';
+  // 💾 내 컴퓨터 파일에 저절로 저장 상태 (main.js fileStatus)
+  const fs = save.file || { kind: 'unsupported' };
+  const fname = esc(fs.name || '');
+  const linked = Boolean(fs.name);
+  const fileLine = {
+    saved: `<li>📁 ‘${fname}’ 파일에도 저절로 저장돼요${fs.lastAt ? ` · 마지막 ${esc(whenText(fs.lastAt))}` : ''}</li>`,
+    waiting: `<li>📁 ‘${fname}’ 파일에도 저절로 저장돼요 · 고친 내용을 곧 저장해요</li>`,
+    writing: `<li>📁 ‘${fname}’ 파일에 저장하는 중…</li>`,
+    paused: `<li class="is-warn">⏸️ ‘${fname}’ 파일 저장이 멈춰 있어요. <button type="button" class="link-btn" data-action="file-resume">계속 저장하기</button></li>`,
+    opened: `<li class="is-warn">📂 방금 연 ‘${fname}’ 파일에 저절로 저장하려면 <button type="button" class="link-btn" data-action="file-resume">이 파일에 저장하기</button></li>`,
+    changed: `<li class="is-warn">⚠️ ‘${fname}’ 파일이 다른 곳에서 더 나중에 고쳐져 저장을 멈췄어요. 위쪽 노란 띠에서 골라 주세요.</li>`,
+    missing: `<li class="is-warn">⚠️ ‘${fname}’ 파일을 찾을 수 없어요(USB를 뺐나요?). 아래 ‘저장하기’를 눌러 주세요.</li>`,
+    error: `<li class="is-warn">⚠️ ‘${fname}’ 파일에 저장하지 못했어요. 아래 ‘저장하기’를 눌러 주세요.</li>`
+  }[fs.kind] || '';
+  const saveDesc = save.canSaveInPlace
+    ? linked
+      ? '누르면 지금 바로 저장돼요. 가만히 있어도 고칠 때마다 저절로 저장돼요.'
+      : '저장할 곳(USB 추천)을 <b>한 번만</b> 고르면, 그다음부터는 고칠 때마다 그 파일에 저절로 저장돼요. 브라우저를 껐다 켜도 이어져요.'
+    : `‘다운로드’ 폴더에 ${esc(save.projectExt)} 파일로 저장돼요. (저절로 저장은 컴퓨터의 크롬·엣지·웨일에서 돼요)`;
+  const openDesc = `저장해 둔 ${esc(save.projectExt)} 파일을 열어 이어서 해요. 지금 포트폴리오는 그대로 있어요.${
+    save.canOpenInPlace ? ' 연 파일에 그대로 저절로 저장할 수도 있어요.' : ''
+  }`;
+  const openItem = save.canOpenInPlace
+    ? `${exportItemHtml('open-project', '📂', '프로젝트 파일 열기', openDesc)}
+      <input type="file" hidden data-upload="project" id="project-file-input" />`
+    : `<label class="export-item">
+        <input type="file" hidden data-upload="project" id="project-file-input" />
+        <span class="export-icon" aria-hidden="true">📂</span>
+        <span class="export-text"><b>프로젝트 파일 열기</b><small>${openDesc}</small></span>
+      </label>`;
+  const extraLinks = [
+    save.canSaveInPlace ? '<button type="button" class="link-btn" data-action="save-project-as">🗂️ 다른 이름·다른 곳에 저장하기</button>' : '',
+    linked ? '<button type="button" class="link-btn" data-action="file-unlink">🔌 이 파일에 저절로 저장 그만하기</button>' : ''
+  ].filter(Boolean);
   const continueBody = () => `
     <ul class="safe-list" id="safe-list">
       <li>✅ 이 컴퓨터(브라우저)에 <b>저절로 저장</b>되고 있어요</li>
       ${autoLine ? `<li id="backup-line">${autoLine}</li>` : ''}
       ${fileLine}
     </ul>
-    <p class="goal-note">🏫 다른 컴퓨터(집·다른 교실)에서 이어서 하려면 <b>프로젝트 파일</b>로 저장해서 USB나 드라이브에 담아 가세요.</p>
+    <p class="goal-note">🏫 다른 컴퓨터(집·다른 교실)에서 이어서 하려면 <b>프로젝트 파일</b>을 USB나 드라이브에 담아 가세요. 학교 컴퓨터는 껐다 켜면 바탕화면·문서 폴더가 지워지기도 해서 <b>USB</b>가 가장 안전해요.</p>
     <div class="export-list">
       ${exportItemHtml(
         'save-project',
         '💾',
-        save.fileName ? `저장하기 <small class="inline">(‘${esc(save.fileName)}’에 덮어쓰기)</small>` : '프로젝트 파일로 저장',
-        save.canSaveInPlace
-          ? save.fileName
-            ? '누르면 같은 파일에 바로 저장돼요.'
-            : '처음 한 번 저장할 곳을 고르면, 그다음부터는 저절로 그 파일에 저장돼요.'
-          : `‘다운로드’ 폴더에 ${esc(save.projectExt)} 파일로 저장돼요.`,
-        !save.fileName
+        linked ? `저장하기 <small class="inline">(‘${fname}’에 덮어쓰기)</small>` : save.canSaveInPlace ? '내 컴퓨터에 저절로 저장하기' : '프로젝트 파일로 저장',
+        saveDesc,
+        !linked
       )}
-      <label class="export-item">
-        <input type="file" hidden data-upload="project" />
-        <span class="export-icon" aria-hidden="true">📂</span>
-        <span class="export-text"><b>프로젝트 파일 열기</b><small>저장해 둔 ${esc(save.projectExt)} 파일을 열어 이어서 해요. 지금 포트폴리오는 그대로 있어요.</small></span>
-      </label>
+      ${openItem}
       ${backup.available ? exportItemHtml('open-backups', '⏪', '예전 모습으로 되돌리기', '실수로 지웠나요? 자동 백업에서 골라 되찾아요.') : ''}
     </div>
-    ${save.canSaveInPlace ? '<p class="goal-note"><button type="button" class="link-btn" data-action="save-project-as">🗂️ 다른 이름·다른 곳에 저장하기</button></p>' : ''}`;
+    ${extraLinks.length ? `<p class="goal-note goal-links">${extraLinks.join('')}</p>` : ''}`;
 
   return `
     <h2 class="pane-title" id="export-section">🎁 다 만들었나요?</h2>
